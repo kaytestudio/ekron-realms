@@ -58,6 +58,10 @@ if(EKRON_WINDOWS_98)
     # std::filesystem (left out of the 9x libstdc++) on what 98 has; the
     # folder goes in front of the compiler's own headers (sys/win98/compat).
     include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/sys/win98/compat")
+    # steady_clock/system_clock with real resolution (libstdc++'s fall back
+    # to time()), linked into everything built after this point
+    add_library(ekron98_chrono STATIC "${CMAKE_CURRENT_SOURCE_DIR}/sys/win98/compat/ekron98_chrono.cpp")
+    link_libraries(ekron98_chrono)
     # Windows 98 loads PE files marked up to 4.10; MinGW.org's default is 4.0.
     add_link_options(
         LINKER:--major-os-version,4 LINKER:--minor-os-version,0
