@@ -635,7 +635,7 @@ add_test(NAME ekron_localization COMMAND ekron_localization_test)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME ekron_glsl_keywords
-             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_glsl_keywords.py")
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_glsl_keywords.py")
 endif()
 
 # Intro video through FFmpeg or Media Foundation: plays assets/intro.mp4

@@ -21,7 +21,9 @@
 #   Free Pascal 3.2.2 i386-win32      realms_core.dll and realms_game.dll,
 #                                     cross compiler built from source
 #   SDL2 (official MinGW package)     SDL2.dll
-#   Wine (32-bit prefix, set to XP)   ctest and the programs
+#   Wine (32-bit prefix, set to XP)   ctest and the programs; with 32-bit
+#                                     GStreamer, which Wine's Media
+#                                     Foundation decodes the intro video with
 # -----------------------------------------------------------------------------
 FROM ubuntu:24.04
 
@@ -36,7 +38,8 @@ RUN dpkg --add-architecture i386 && \
         gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix \
         binutils-mingw-w64-i686 mingw-w64-i686-dev \
         fpc \
-        wine wine32:i386 && \
+        wine wine32:i386 \
+        gstreamer1.0-plugins-base:i386 gstreamer1.0-plugins-good:i386 gstreamer1.0-libav:i386 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # winpthreads built for Windows XP (Ubuntu's needs Vista).

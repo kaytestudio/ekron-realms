@@ -59,6 +59,14 @@ if(FPC_EXECUTABLE)
         ERROR_QUIET
     )
 
+    # 32-bit x86: SSE2 for Single and Double, like the C++ side (-mfpmath=sse)
+    # and like x86_64. With the x87 default, intermediate results keep 80-bit
+    # precision and traces and plane math come out slightly differently.
+    set(FPC_CPU_FLAGS "")
+    if(FPC_TARGET_CPU STREQUAL "i386")
+        set(FPC_CPU_FLAGS -CfSSE2)
+    endif()
+
     if(APPLE)
         execute_process(
             COMMAND uname -m
@@ -148,6 +156,7 @@ function(add_fpc_executable target)
         OUTPUT "${OUTPUT_PATH}"
         COMMAND ${FPC_EXECUTABLE}
             ${FPC_TARGET_FLAGS}
+            ${FPC_CPU_FLAGS}
             ${INCLUDE_FLAGS}
             ${FPC_DARWIN_SDK_FLAGS}
             ${FPC_COMPILE_FLAGS}
@@ -218,6 +227,7 @@ function(add_fpc_library target)
         OUTPUT "${_out}"
         COMMAND ${FPC_EXECUTABLE}
             ${FPC_TARGET_FLAGS}
+            ${FPC_CPU_FLAGS}
             ${_flags}
             ${FPC_DARWIN_SDK_FLAGS}
             ${FPCL_COMPILE_FLAGS}
