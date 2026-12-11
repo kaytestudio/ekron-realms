@@ -35,6 +35,12 @@ sed -i -e 's/\bcow-fs_\(dir\|ops\|path\)\.\(lo\|cc\)\b//g' -e 's/\bfs_\(dir\|ops
     -e '/^\tfs_\(dir\|ops\|path\)\.cc \\$/d' "gcc-${GCC_VERSION}/libstdc++-v3/src/c++17/Makefile.in"
 if grep -q 'fs_ops' "gcc-${GCC_VERSION}/libstdc++-v3/src/c++17/Makefile.in"; then exit 1; fi
 
+# libgcc's win32 mutexes call CreateSemaphoreW, which Windows 98 only has as
+# a stub; the A function is the same with a NULL name.
+sed -i 's/CreateSemaphoreW (/CreateSemaphoreA (/g' "gcc-${GCC_VERSION}/libgcc/config/i386/gthr-win32.h" \
+    "gcc-${GCC_VERSION}/libgcc/config/i386/gthr-win32.c"
+if grep -q 'CreateSemaphoreW' "gcc-${GCC_VERSION}/libgcc/config/i386/gthr-win32.h"; then exit 1; fi
+
 # 1. binutils
 mkdir build-binutils && cd build-binutils
 "../binutils-${BINUTILS_VERSION}/configure" --target=$TARGET --prefix="$PREFIX" --with-sysroot="$PREFIX" \
@@ -107,6 +113,16 @@ cd build-gcc
 make -j"$JOBS"
 make install
 cd "$WORK"
+
+# libgcc, libmingwex and libmingw32 need each other (emutls uses
+# __mingwthr_key_dtor and kernel32), and GCC's link order "%G %L %G" leaves
+# kernel32 before the second libgcc: link the runtime libraries as a group.
+specs="$(dirname "$("$TARGET-gcc" -print-libgcc-file-name)")/specs"
+"$TARGET-gcc" -dumpspecs | awk '
+    prev == "*link_gcc_c_sequence:" { print "--start-group %G %L --end-group"; prev = ""; next }
+    { print; prev = $0 }' > "$specs"
+grep -A1 '^\*link_gcc_c_sequence:' "$specs"
+grep -q -- '--start-group %G %L --end-group' "$specs"
 
 # 6. mingwrt and w32api again, now that the compiler can link: the stage 2
 # parts (mingwm10.dll and the rest) need libgcc.
