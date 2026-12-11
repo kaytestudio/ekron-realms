@@ -169,13 +169,11 @@ const DesktopMapMode::LayoutPic &DesktopMapMode::layoutPic(realms::Engine &engin
         realms::decodePcx(bytes, img, error, 255) && img.width > 0 && img.height > 0) {
         gl.GenTextures(1, &pic.texture);
         gl.BindTexture(GL_TEXTURE_2D, pic.texture);
-        gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), img.width, img.height, 0, GL_RGBA,
-                      GL_UNSIGNED_BYTE, img.rgba.data());
+        ekron::gl::uploadTexture2D(gl, img.width, img.height, img.rgba.data(), false);
         gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_NEAREST));
         gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_NEAREST));
-        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_CLAMP_TO_EDGE));
-        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_CLAMP_TO_EDGE));
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ekron::gl::clampToEdge(gl));
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, ekron::gl::clampToEdge(gl));
         gl.BindTexture(GL_TEXTURE_2D, 0);
         pic.width = img.width;
         pic.height = img.height;
@@ -302,10 +300,8 @@ GLuint DesktopMapMode::skinTexture(realms::Engine &engine, ekron::gl::Api &gl, c
     if (realms::GameModelCache::loadSkin(engine, name, img, error)) {
         gl.GenTextures(1, &tex);
         gl.BindTexture(GL_TEXTURE_2D, tex);
-        gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_SRGB8_ALPHA8), img.width, img.height, 0, GL_RGBA,
-                      GL_UNSIGNED_BYTE, img.rgba.data());
-        gl.GenerateMipmap(GL_TEXTURE_2D);
+        ekron::gl::uploadTexture2D(gl, img.width, img.height, img.rgba.data(), true,
+                                   static_cast<GLint>(GL_SRGB8_ALPHA8));
         gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR_MIPMAP_LINEAR));
         gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
         // repeat: .md3 texture coordinates may run past 0..1, as in Quake 3

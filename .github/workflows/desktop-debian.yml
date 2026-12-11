@@ -174,6 +174,44 @@ jobs:
           /usr/bin/realms-pascal --headless-smoke | tee /tmp/realms-pascal-smoke.log
           grep -q 'realmsCore=pascal-quake2' /tmp/realms-pascal-smoke.log
 
+      # Real frames: the OpenGL 3.3 renderer and the OpenGL 1.x one (--gl1)
+      # on Mesa's llvmpipe under Xvfb, a screenshot from each.
+      - name: Render frames with both renderers (Xvfb, llvmpipe)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
+          waits=$(for i in $(seq 40); do printf '+wait '; done)
+          out="$RUNNER_TEMP/renderers"
+          mkdir -p "$out"
+          for renderer in gl3 gl1; do
+            data="$RUNNER_TEMP/render-$renderer"
+            rm -rf "$data"
+            mkdir -p "$data"
+            flags="--no-intro --lang en"
+            [ "$renderer" = gl1 ] && flags="$flags --gl1"
+            # shellcheck disable=SC2086
+            XDG_DATA_HOME="$data" LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIODRIVER=dummy \
+              timeout 300 xvfb-run -a -s "-screen 0 1280x720x24" \
+              /usr/bin/ekron-realms $flags $waits +screenshot $waits +quit 2>&1 | tee "$out/$renderer.log"
+            shot="$(find "$data" -name 'q2_*.tga' | head -n 1)"
+            if [ -z "$shot" ]; then
+              echo "::error::[$renderer] no screenshot was written"
+              exit 1
+            fi
+            cp "$shot" "$out/$renderer.tga"
+            python3 tools/check_screenshot.py "$out/$renderer.tga"
+          done
+          grep -q 'OpenGL 1.x renderer' "$out/gl1.log"
+
+      - name: Upload renderer screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ekron-realms-renderer-screenshots
+          path: ${{ runner.temp }}/renderers
+          if-no-files-found: ignore
+
       - name: Upload Debian package
         uses: actions/upload-artifact@v7
         with:

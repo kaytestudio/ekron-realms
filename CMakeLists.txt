@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16...3.31)
-project(EkronRealms VERSION 1.0.0 LANGUAGES C CXX)
+project(EkronRealms VERSION 1.0.1 LANGUAGES C CXX)
 
 if(MSVC)
     # Before any target: static CRT for everything (no Visual C++
@@ -177,6 +177,7 @@ if(ENABLE_DESKTOP_SANDBOX)
     # executable and libekron_sandbox (the realms-pascal program's sandbox).
     set(DESKTOP_SOURCES
         "${DESKTOP_SRC_DIR}/DesktopRenderer.cpp"
+        "${DESKTOP_SRC_DIR}/DesktopRendererGL1.cpp"
         "${DESKTOP_SRC_DIR}/DesktopOnlineClient.cpp"
         "${DESKTOP_SRC_DIR}/ShopCatalog.cpp"
         "${DESKTOP_SRC_DIR}/Localization.cpp"

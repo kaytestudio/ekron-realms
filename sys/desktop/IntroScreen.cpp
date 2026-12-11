@@ -44,16 +44,22 @@ public:
         GLenum format = f.bgra ? GL_BGRA : GL_RGBA;
         const void *pixels = f.pixels;
         int rowLength = f.stride / 4;
-        if (f.bgra && gl_.es) { // OpenGL ES has no GL_BGRA upload: swap to RGBA here
+        // OpenGL ES has no GL_BGRA upload, OpenGL 1.1 may not; and OpenGL 1.1
+        // without non-power-of-two textures gets the frame through
+        // uploadTexture2D: a tight RGBA copy, swapped here when needed
+        const bool swap = f.bgra && (gl_.es || !gl_.bgra);
+        const bool scaled = gl_.legacy && !gl_.npot;
+        if (swap || (scaled && (f.bgra || f.stride != f.width * 4))) {
+            const bool toRgba = f.bgra; // scaled frames are uploaded as RGBA
             swizzled_.resize(size_t(f.width) * size_t(f.height) * 4);
             const auto *src = static_cast<const uint8_t *>(f.pixels);
             for (int y = 0; y < f.height; ++y) {
                 const uint8_t *row = src + size_t(y) * size_t(f.stride);
                 uint8_t *dst = swizzled_.data() + size_t(y) * size_t(f.width) * 4;
                 for (int x = 0; x < f.width; ++x, row += 4, dst += 4) {
-                    dst[0] = row[2];
+                    dst[0] = row[toRgba ? 2 : 0];
                     dst[1] = row[1];
-                    dst[2] = row[0];
+                    dst[2] = row[toRgba ? 0 : 2];
                     dst[3] = row[3];
                 }
             }
@@ -61,23 +67,29 @@ public:
             pixels = swizzled_.data();
             rowLength = f.width;
         }
-        gl_.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        gl_.PixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
         if (!texture_) gl_.GenTextures(1, &texture_);
         gl_.BindTexture(GL_TEXTURE_2D, texture_);
-        if (f.width != width_ || f.height != height_) {
-            width_ = f.width;
-            height_ = f.height;
-            gl_.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), width_, height_, 0, format,
-                           GL_UNSIGNED_BYTE, pixels);
+        const bool resized = f.width != width_ || f.height != height_;
+        width_ = f.width;
+        height_ = f.height;
+        if (scaled) {
+            ekron::gl::uploadTexture2D(gl_, width_, height_, static_cast<const unsigned char *>(pixels), false);
+        } else {
+            gl_.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            gl_.PixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+            if (resized)
+                gl_.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), width_, height_, 0, format,
+                               GL_UNSIGNED_BYTE, pixels);
+            else
+                gl_.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, format, GL_UNSIGNED_BYTE, pixels);
+            gl_.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        }
+        if (resized) {
             gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR));
             gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
-            gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_CLAMP_TO_EDGE));
-            gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_CLAMP_TO_EDGE));
-        } else {
-            gl_.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, format, GL_UNSIGNED_BYTE, pixels);
+            gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ekron::gl::clampToEdge(gl_));
+            gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, ekron::gl::clampToEdge(gl_));
         }
-        gl_.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     }
 
     GLuint id() const { return texture_; }

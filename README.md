@@ -16,10 +16,10 @@ Also:
 
 | Platform | Code | Stack | CI |
 | :--- | :--- | :--- | :--- |
-| Linux | `sys/desktop/` | SDL2, OpenGL 3.3, `.deb` | [desktop-debian](.github/workflows/desktop-debian.yml) |
-| macOS | `sys/desktop/` | SDL2, OpenGL 3.3, `.app` | [desktop-macos](.github/workflows/desktop-macos.yml) |
-| Windows 10/11 (x64, ARM64) | `sys/desktop/` | SDL2, OpenGL 3.3, `.zip` | [desktop-windows](.github/workflows/desktop-windows.yml) |
-| Windows XP SP3, Vista and later (x86, 32-bit) | `sys/desktop/` | SDL2, OpenGL 3.3, `.zip`, cross-built in a Linux container | [desktop-windows](.github/workflows/desktop-windows.yml) |
+| Linux | `sys/desktop/` | SDL2, OpenGL 3.3 (1.x fallback), `.deb` | [desktop-debian](.github/workflows/desktop-debian.yml) |
+| macOS | `sys/desktop/` | SDL2, OpenGL 3.3 (1.x fallback), `.app` | [desktop-macos](.github/workflows/desktop-macos.yml) |
+| Windows 10/11 (x64, ARM64) | `sys/desktop/` | SDL2, OpenGL 3.3 (1.x fallback), `.zip` | [desktop-windows](.github/workflows/desktop-windows.yml) |
+| Windows XP SP3, Vista and later (x86, 32-bit) | `sys/desktop/` | SDL2, OpenGL 3.3 (1.x fallback), `.zip`, cross-built in a Linux container | [desktop-windows](.github/workflows/desktop-windows.yml) |
 | Handhelds (aarch64 Linux) | `sys/desktop/`, `sys/portmaster/` | SDL2, OpenGL ES 3.0, PortMaster | [handheld-portmaster](.github/workflows/handheld-portmaster.yml) |
 | Android | `sys/android/` | GameActivity, OpenGL ES 3.0 | [android-sandbox](.github/workflows/android-sandbox.yml) |
 | iOS | `sys/ios/` | UIKit, Metal | [ios-sandbox](.github/workflows/ios-sandbox.yml) |

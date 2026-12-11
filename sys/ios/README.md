@@ -38,4 +38,4 @@ xcodebuild archive \
   MARKETING_VERSION="$(sed -nE 's/^project\(EkronRealms VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
 ```
 
-`MARKETING_VERSION` (версия приложения, `CFBundleShortVersionString`) берётся из `project(EkronRealms VERSION x.y.z)` в корневом `CMakeLists.txt`, как у остальных пакетов; CI проверяет её в собранном `realms.app`. В проекте Xcode по умолчанию стоит `1.0.0`.
+`MARKETING_VERSION` (версия приложения, `CFBundleShortVersionString`) берётся из `project(EkronRealms VERSION x.y.z)` в корневом `CMakeLists.txt`, как у остальных пакетов; CI проверяет её в собранном `realms.app`. В проекте Xcode по умолчанию стоит `1.0.1`.

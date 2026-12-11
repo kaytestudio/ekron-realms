@@ -45,6 +45,10 @@ In the pause menu, the d-pad up and down selects a button, `A` presses it and `B
 
 The client draws with OpenGL 3.3 Core, or OpenGL ES 3.0 where that is all the GPU offers (Mali, PowerVR and Adreno handhelds): it tries one, then the other. Builds made with `-DEKRON_GLES=ON` try OpenGL ES first; `EKRON_GLES=1` or `EKRON_GLES=0` in the environment picks the first try in any build. The handheld package is in [BUILD.md](../BUILD.md#handhelds-anbernic-rg40xxh-portmaster).
 
+### OpenGL 1.x
+
+When neither starts (older cards and drivers: GeForce FX, Radeon 9000, Intel GMA, Windows' own OpenGL 1.1), the client uses its fixed-function renderer instead, and says `OpenGL 1.x renderer` in its output. `vid_renderer gl1` (saved with the settings, read at start) or `--gl1` (this run only) picks it on any machine; `vid_renderer gl3` is the default. It draws the same scenes with less: lightmaps, textures, fog, the skybox, particles and the HUD are there, dynamic lights, the water warp, specular highlights and `vid_gamma` are not. Textures are scaled to powers of two where the driver needs them.
+
 ## Command line
 
 ```text
@@ -56,6 +60,7 @@ The client draws with OpenGL 3.3 Core, or OpenGL ES 3.0 where that is all the GP
 --online-name <name>   Player display name (default: Player)
 --lang <code>          UI language: en, ru, pt-PT or es-ES (also EKRON_LANG; default: saved choice, then system locale)
 --no-intro             Start without the intro video (also EKRON_NO_INTRO=1)
+--gl1                  Use the OpenGL 1.x renderer for this run (vid_renderer gl1 keeps it)
 --engine-info          Show which Realms core is active (Free Pascal or C++) and exit
 +<command> [args]      Quake 2 style console commands, e.g. +set sensitivity 4 +exec my.cfg
 --help                 Show CLI usage and controls

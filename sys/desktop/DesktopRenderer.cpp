@@ -511,6 +511,60 @@ bool DesktopGltfModel::loadWithReader(const std::string &path,
 
 void DesktopGltfModel::upload(ekron::gl::Api &gl) {
     if (!loaded_ || uploaded_) return;
+    if (gl.legacy) {
+        // OpenGL 1.x: textures through uploadTexture2D (powers of two, CPU
+        // mipmaps), each batch compiled into a display list
+        textures_.assign(scene_.materials.size(), 0);
+        for (size_t i = 0; i < scene_.materials.size(); ++i) {
+            const auto &mat = scene_.materials[i];
+            if (mat.image < 0 || size_t(mat.image) >= scene_.images.size()) continue;
+            const auto &img = scene_.images[size_t(mat.image)];
+            if (img.width <= 0 || img.height <= 0 || img.rgba.empty()) continue;
+            GLuint tex = 0;
+            gl.GenTextures(1, &tex);
+            gl.BindTexture(GL_TEXTURE_2D, tex);
+            ekron::gl::uploadTexture2D(gl, img.width, img.height, img.rgba.data(), true);
+            gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR_MIPMAP_LINEAR));
+            gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
+            auto wrap = [&](int w) { return w == 33071 ? ekron::gl::clampToEdge(gl) : static_cast<GLint>(GL_REPEAT); };
+            gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap(mat.wrapS));
+            gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap(mat.wrapT));
+            textures_[i] = tex;
+        }
+        gl.BindTexture(GL_TEXTURE_2D, 0);
+        gl.EnableClientState(GL_VERTEX_ARRAY);
+        gl.EnableClientState(GL_NORMAL_ARRAY);
+        gl.EnableClientState(GL_TEXTURE_COORD_ARRAY);
+        for (const auto &batch : scene_.batches) {
+            if (batch.vertices.empty()) continue;
+            UploadedGlMesh mesh;
+            mesh.count = static_cast<GLsizei>(batch.vertices.size());
+            mesh.material = batch.material;
+            mesh.model = batch.model;
+            const float inv = 1.0f / float(batch.vertices.size());
+            for (const auto &v : batch.vertices) {
+                mesh.x += v.x * inv;
+                mesh.z += v.z * inv;
+            }
+            constexpr GLsizei stride = sizeof(city::Vertex);
+            gl.VertexPointer(3, GL_FLOAT, stride, &batch.vertices[0].x);
+            gl.NormalPointer(GL_FLOAT, stride, &batch.vertices[0].nx);
+            gl.TexCoordPointer(2, GL_FLOAT, stride, &batch.vertices[0].u);
+            mesh.vao = gl.GenLists(1);
+            if (!mesh.vao) continue;
+            gl.NewList(mesh.vao, GL_COMPILE);
+            gl.DrawArrays(GL_TRIANGLES, 0, mesh.count);
+            gl.EndList();
+            meshes_.push_back(mesh);
+        }
+        gl.DisableClientState(GL_TEXTURE_COORD_ARRAY);
+        gl.DisableClientState(GL_NORMAL_ARRAY);
+        gl.DisableClientState(GL_VERTEX_ARRAY);
+        for (auto &img : scene_.images) std::vector<unsigned char>().swap(img.rgba);
+        for (auto &b : scene_.batches) std::vector<city::Vertex>().swap(b.vertices);
+        uploaded_ = true;
+        return;
+    }
 
     gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     textures_.assign(scene_.materials.size(), 0);
@@ -581,6 +635,10 @@ void DesktopGltfModel::upload(ekron::gl::Api &gl) {
 
 void DesktopGltfModel::release(ekron::gl::Api &gl) {
     for (auto &m : meshes_) {
+        if (gl.legacy) {
+            if (m.vao) gl.DeleteLists(m.vao, 1);
+            continue;
+        }
         if (m.vbo) gl.DeleteBuffers(1, &m.vbo);
         if (m.vao) gl.DeleteVertexArrays(1, &m.vao);
     }
@@ -638,57 +696,48 @@ GLuint DesktopRenderer::compileProgram(ekron::gl::Api &gl, const char *vsSrc, co
     return prog;
 }
 
+std::vector<unsigned char> materialLayerRgba(const std::string &assetRoot, int layer, int size) {
+    static constexpr const char *kFiles[kMaterialLayers] = {
+        "textures/asphalt.png", "textures/concrete.png", "textures/brick.png", "textures/rust.png",
+        nullptr, // 4: white (untextured)
+        "textures/wood.png", "textures/fabric.png", "textures/glass.png"};
+    std::vector<unsigned char> out(size_t(size) * size_t(size) * 4);
+    std::vector<unsigned char> png, raw;
+    int w = 0, h = 0;
+    const char *file = layer >= 0 && layer < kMaterialLayers ? kFiles[layer] : nullptr;
+    if (file && readBinaryFile(assetRoot + "/" + file, png) && decodeImageBytes(png.data(), png.size(), w, h, raw) &&
+        w > 0 && h > 0) {
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const int sx = x * w / size;
+                const int sy = y * h / size;
+                std::copy_n(raw.data() + (size_t(sy) * size_t(w) + size_t(sx)) * 4, 4,
+                            out.data() + (size_t(y) * size_t(size) + size_t(x)) * 4);
+            }
+        }
+        return out;
+    }
+    // fallback: a flat colour with a faint checker
+    constexpr unsigned char colors[kMaterialLayers][3] = {
+        {48, 50, 53}, {137, 135, 129}, {136, 72, 47}, {124, 68, 35},
+        {255, 255, 255}, {135, 91, 49}, {43, 56, 48}, {142, 177, 182}
+    };
+    const int l = std::clamp(layer, 0, kMaterialLayers - 1);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const int shade = l == 4 ? 0 : ((x / 32 + y / 32) % 2) * 7;
+            const size_t p = (size_t(y) * size_t(size) + size_t(x)) * 4;
+            for (int c = 0; c < 3; ++c) out[p + size_t(c)] = static_cast<unsigned char>(colors[l][c] + shade);
+            out[p + 3] = 255;
+        }
+    }
+    return out;
+}
+
 bool DesktopRenderer::loadMaterialArray(ekron::gl::Api &gl, const std::string &assetRoot) {
     constexpr int kTexSize = 512;
-    auto fallbackLayer = [&](int layer) {
-        constexpr unsigned char colors[8][3] = {
-            {48, 50, 53}, {137, 135, 129}, {136, 72, 47}, {124, 68, 35},
-            {255, 255, 255}, {135, 91, 49}, {43, 56, 48}, {142, 177, 182}
-        };
-        std::vector<unsigned char> out(size_t(kTexSize * kTexSize * 4));
-        for (int y = 0; y < kTexSize; ++y) {
-            for (int x = 0; x < kTexSize; ++x) {
-                const int shade = layer == 4 ? 0 : ((x / 32 + y / 32) % 2) * 7;
-                const size_t p = (size_t(y) * kTexSize + size_t(x)) * 4;
-                for (int c = 0; c < 3; ++c) {
-                    out[p + size_t(c)] = static_cast<unsigned char>(colors[layer][c] + shade);
-                }
-                out[p + 3] = 255;
-            }
-        }
-        return out;
-    };
-
-    auto decodeResampled = [&](const char *relPath, int layer) {
-        std::vector<unsigned char> png;
-        int w = 0, h = 0;
-        std::vector<unsigned char> raw;
-        if (!readBinaryFile(assetRoot + "/" + relPath, png) ||
-            !decodeImageBytes(png.data(), png.size(), w, h, raw) || w <= 0 || h <= 0) {
-            return fallbackLayer(layer);
-        }
-        std::vector<unsigned char> out(size_t(kTexSize * kTexSize * 4));
-        for (int y = 0; y < kTexSize; ++y) {
-            for (int x = 0; x < kTexSize; ++x) {
-                const int sx = x * w / kTexSize;
-                const int sy = y * h / kTexSize;
-                std::copy_n(raw.data() + (size_t(sy) * size_t(w) + size_t(sx)) * 4,
-                            4,
-                            out.data() + (size_t(y) * kTexSize + size_t(x)) * 4);
-            }
-        }
-        return out;
-    };
-
     std::array<std::vector<unsigned char>, kMaterialLayers> layers;
-    layers[0] = decodeResampled("textures/asphalt.png", 0);
-    layers[1] = decodeResampled("textures/concrete.png", 1);
-    layers[2] = decodeResampled("textures/brick.png", 2);
-    layers[3] = decodeResampled("textures/rust.png", 3);
-    layers[4] = fallbackLayer(4);
-    layers[5] = decodeResampled("textures/wood.png", 5);
-    layers[6] = decodeResampled("textures/fabric.png", 6);
-    layers[7] = decodeResampled("textures/glass.png", 7);
+    for (int z = 0; z < kMaterialLayers; ++z) layers[size_t(z)] = materialLayerRgba(assetRoot, z, kTexSize);
 
     gl.GenTextures(1, &materialArrayTex_);
     gl.BindTexture(GL_TEXTURE_2D_ARRAY, materialArrayTex_);
@@ -726,6 +775,7 @@ bool DesktopRenderer::loadMaterialArray(ekron::gl::Api &gl, const std::string &a
 }
 
 bool DesktopRenderer::init(ekron::gl::Api &gl, const std::string &assetRoot, std::string &errorOut) {
+    if (gl.legacy) return gl1Init(gl, assetRoot, errorOut);
     skyProg_ = compileProgram(gl, kSkyVert, kSkyFrag, errorOut);
     worldProg_ = compileProgram(gl, kWorldVert, kWorldFrag, errorOut);
     modelProg_ = compileProgram(gl, kModelVert, kWorldFrag, errorOut);
@@ -839,6 +889,10 @@ bool DesktopRenderer::init(ekron::gl::Api &gl, const std::string &assetRoot, std
 }
 
 void DesktopRenderer::shutdown(ekron::gl::Api &gl) {
+    if (gl1_) {
+        gl1Shutdown(gl);
+        return;
+    }
     for (auto &kv : iconCache_) {
         if (kv.second) gl.DeleteTextures(1, &kv.second);
     }
@@ -883,6 +937,7 @@ void DesktopRenderer::shutdown(ekron::gl::Api &gl) {
 }
 
 GLuint DesktopRenderer::loadCatalogIcon(ekron::gl::Api &gl, const std::string &assetRoot, const std::string &iconFile) {
+    if (gl1_) return gl1LoadCatalogIcon(gl, assetRoot, iconFile);
     auto it = iconCache_.find(iconFile);
     if (it != iconCache_.end()) return it->second;
 
@@ -1057,6 +1112,10 @@ void DesktopRenderer::setMapGeometry(ekron::gl::Api &gl, const std::vector<sandb
                                      std::vector<MapDrawRange> ranges) {
     mapRanges_ = std::move(ranges);
     mapPoses_.clear();
+    if (gl1_) {
+        gl1SetMapGeometry(gl, vertices);
+        return;
+    }
     if (!mapVbo_) return;
     gl.BindVertexArray(mapVao_);
     gl.BindBuffer(GL_ARRAY_BUFFER, mapVbo_);
@@ -1083,6 +1142,10 @@ void DesktopRenderer::uploadMapLightUvs(ekron::gl::Api &gl, const std::vector<fl
 
 void DesktopRenderer::setMapLightmap(ekron::gl::Api &gl, const std::vector<float> &uvs, int width, int height,
                                      const std::vector<uint8_t> &rgba) {
+    if (gl1_) {
+        gl1SetMapLightmap(gl, uvs, width, height, rgba);
+        return;
+    }
     if (lightmapTex_) gl.DeleteTextures(1, &lightmapTex_);
     lightmapTex_ = 0;
     lightmapW_ = lightmapH_ = 0;
@@ -1109,6 +1172,10 @@ void DesktopRenderer::setMapLightmap(ekron::gl::Api &gl, const std::vector<float
 }
 
 void DesktopRenderer::setMapSky(ekron::gl::Api &gl, int size, const std::vector<uint8_t> &rgba) {
+    if (gl1_) {
+        gl1SetMapSky(gl, size, rgba);
+        return;
+    }
     releaseMapSky(gl);
     if (size <= 0 || rgba.size() != size_t(size) * size_t(size) * 4 * 6) return;
     gl.GenTextures(1, &skyTex_);
@@ -1138,6 +1205,7 @@ void DesktopRenderer::releaseMapTextures(ekron::gl::Api &gl) {
 }
 
 bool DesktopRenderer::setMapTextures(ekron::gl::Api &gl, int size, int count, const std::vector<uint8_t> &rgba) {
+    if (gl1_) return gl1SetMapTextures(gl, size, count, rgba);
     releaseMapTextures(gl);
     if (size <= 0 || count <= 0 || rgba.size() != size_t(size) * size_t(size) * 4 * size_t(count)) return false;
     while (gl.GetError() != GL_NO_ERROR) {
@@ -1164,6 +1232,10 @@ bool DesktopRenderer::setMapTextures(ekron::gl::Api &gl, int size, int count, co
 }
 
 void DesktopRenderer::updateMapLightmap(ekron::gl::Api &gl, const std::vector<uint8_t> &rgba) {
+    if (gl1_) {
+        gl1UpdateMapLightmap(gl, rgba);
+        return;
+    }
     if (!lightmapTex_ || rgba.size() != size_t(lightmapW_) * size_t(lightmapH_) * 4) return;
     gl.ActiveTexture(GL_TEXTURE2);
     gl.BindTexture(GL_TEXTURE_2D, lightmapTex_);
@@ -1175,6 +1247,10 @@ void DesktopRenderer::updateMapLightmap(ekron::gl::Api &gl, const std::vector<ui
 }
 
 void DesktopRenderer::clearMapGeometry(ekron::gl::Api &gl) {
+    if (gl1_) {
+        gl1ClearMapGeometry(gl);
+        return;
+    }
     if (mapVbo_ && mapCount_) {
         gl.BindBuffer(GL_ARRAY_BUFFER, mapVbo_);
         gl.BufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_STATIC_DRAW);
@@ -1195,6 +1271,10 @@ void DesktopRenderer::clearMapGeometry(ekron::gl::Api &gl) {
 
 void DesktopRenderer::setMapEffects(ekron::gl::Api &gl, const std::vector<EffectVertex> &vertices,
                                     std::vector<DynamicLight> lights) {
+    if (gl1_) {
+        gl1SetMapEffects(vertices, std::move(lights));
+        return;
+    }
     // the closest ones are first (DesktopMapMode sorts them): 8 per draw
     if (lights.size() > kMaxMapLights) lights.resize(kMaxMapLights);
     mapLights_ = std::move(lights);
@@ -1244,6 +1324,10 @@ void DesktopRenderer::applyMapLights(ekron::gl::Api &gl, GLuint prog) const {
 
 void DesktopRenderer::setMapEntities(ekron::gl::Api &gl, const std::vector<EntityVertex> &vertices,
                                      std::vector<EntityBatch> batches) {
+    if (gl1_) {
+        gl1SetMapEntities(vertices, std::move(batches));
+        return;
+    }
     entityBatches_.clear();
     if (vertices.empty() || batches.empty()) return;
     if (!entityVao_) {
@@ -1281,6 +1365,10 @@ void DesktopRenderer::renderMapWorld(ekron::gl::Api &gl,
                                      float focal,
                                      const realms::ViewRect *view) {
     focal_ = focal;
+    if (gl1_) {
+        gl1RenderMapWorld(gl, drawableW, drawableH, mapModel, eye, yaw, pitch, roll, view);
+        return;
+    }
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     // glClear below ignores the viewport: the whole drawable, the border
     // tiles go over it with the HUD
@@ -1495,6 +1583,10 @@ void DesktopRenderer::renderMonitorPass(ekron::gl::Api &gl,
                                         float yaw,
                                         float pitch,
                                         float roll) {
+    if (gl1_) {
+        gl1RenderMonitorPass(gl, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, roll);
+        return;
+    }
     if (!monitorReady_) return;
     focal_ = realms::kSandboxFocalLength;
     gl.BindFramebuffer(GL_FRAMEBUFFER, monitorFbo_);
@@ -1520,6 +1612,12 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
                                       float pitch,
                                       float roll) {
     focal_ = realms::kSandboxFocalLength;
+    if (gl1_) {
+        gl1RenderMainWorld(gl, drawableW, drawableH, worldVertices, ghostVertices, cityModel, carModel, carTransforms,
+                           ghostCarTransform, droneModel, droneTransform, remoteViewmodel, showMonitorOverlay, eye,
+                           yaw, pitch, roll);
+        return;
+    }
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     drawWorldScene(gl, drawableW, drawableH, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, roll);
 
@@ -1715,6 +1813,10 @@ void DesktopRenderer::drawIconRegion(GLuint tex, float x, float y, float w, floa
 
 void DesktopRenderer::flushUi(ekron::gl::Api &gl, int drawableW, int drawableH) {
     if (uiVertices_.empty() || uiCmds_.empty()) return;
+    if (gl1_) {
+        gl1FlushUi(gl, drawableW, drawableH);
+        return;
+    }
     gl.Viewport(0, 0, drawableW, drawableH);
     gl.Disable(GL_DEPTH_TEST);
     gl.Disable(GL_CULL_FACE);
