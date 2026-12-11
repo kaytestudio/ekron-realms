@@ -7,9 +7,11 @@
 // This file includes SDL 1.2's own SDL.h; it must not see sys/win98/sdl2.
 #include "Platform98.h"
 
-#include <SDL/SDL.h>
-#include <SDL/SDL_syswm.h>
+#include <cstring>
+#include <string>
+#include <vector>
 
+// before SDL_syswm.h, which includes <windows.h> too
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -18,9 +20,8 @@
 #endif
 #include <windows.h>
 
-#include <cstring>
-#include <string>
-#include <vector>
+#include <SDL/SDL.h>
+#include <SDL/SDL_syswm.h>
 
 #if SDL_MAJOR_VERSION != 1
 #error "Platform98Sdl12.cpp needs SDL 1.2 headers"
