@@ -25,8 +25,8 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # the same as the 64-bit builds' (and the tests' tolerances) instead of x87.
 # tools/check_pe_imports.py checks the imports of what is built.
 # EKRON_WINDOWS_98 comes from cmake/toolchains/i686-pc-mingw32.cmake (the
-# MinGW.org compiler, docs/WINDOWS98.md); the port isn't finished.
-option(EKRON_WINDOWS_98 "Build for Windows 95/98/ME with the MinGW.org compiler (unfinished)" OFF)
+# MinGW.org compiler, docs/WINDOWS98.md).
+option(EKRON_WINDOWS_98 "Build for Windows 95/98/ME with the MinGW.org compiler" OFF)
 set(EKRON_WINDOWS_XP_DEFAULT OFF)
 if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT EKRON_WINDOWS_98)
     set(EKRON_WINDOWS_XP_DEFAULT ON)
@@ -50,6 +50,10 @@ if(EKRON_WINDOWS_98)
         message(FATAL_ERROR "EKRON_WINDOWS_98 and EKRON_WINDOWS_XP exclude each other")
     endif()
     add_compile_definitions(EKRON_WINDOWS_98=1)
+    # MinGW.org hides the msvcrt functions that aren't ISO C (_putenv,
+    # _findclose, ...) under -std=c++17's __STRICT_ANSI__; gnu++17 shows
+    # them, as MinGW-w64 does anyway.
+    set(CMAKE_CXX_EXTENSIONS ON)
     # std::mutex/std::thread (libstdc++ has none without gthreads) and
     # std::filesystem (left out of the 9x libstdc++) on what 98 has; the
     # folder goes in front of the compiler's own headers (sys/win98/compat).
@@ -148,7 +152,40 @@ endif()
 # Locate SDL2 for Native Desktop Client
 # =============================================================================
 set(EKRON_SDL2_TARGET "")
-if(ENABLE_DESKTOP_SANDBOX)
+if(ENABLE_DESKTOP_SANDBOX AND EKRON_WINDOWS_98)
+    # SDL2 needs Windows XP. On 9x the desktop client compiles against the
+    # SDL2 subset in sys/win98/sdl2 and links one of two platform layers
+    # (sys/win98/platform): our own Win32 one (ekron-realms.exe) and one on
+    # SDL 1.2 (ekron-realms-sdl.exe, when SDL 1.2 is found).
+    set(_ekron98_dir "${CMAKE_CURRENT_SOURCE_DIR}/sys/win98")
+    add_library(ekron98_sdl2_headers INTERFACE)
+    target_include_directories(ekron98_sdl2_headers INTERFACE "${_ekron98_dir}/sdl2")
+    set(EKRON_SDL2_TARGET ekron98_sdl2_headers)
+
+    add_library(ekron98_platform_win32 STATIC
+        "${_ekron98_dir}/platform/Sdl2Subset.cpp"
+        "${_ekron98_dir}/platform/Platform98Common.cpp"
+        "${_ekron98_dir}/platform/Platform98Input.cpp"
+        "${_ekron98_dir}/platform/Platform98Win32.cpp")
+    target_link_libraries(ekron98_platform_win32 PUBLIC ekron98_sdl2_headers winmm gdi32 user32)
+
+    find_path(EKRON_SDL12_INCLUDE_DIR SDL/SDL.h HINTS "${SDL12_DIR}/include" /opt/sdl12/include NO_CMAKE_FIND_ROOT_PATH)
+    find_library(EKRON_SDL12_LIBRARY NAMES SDL HINTS "${SDL12_DIR}/lib" /opt/sdl12/lib NO_CMAKE_FIND_ROOT_PATH)
+    find_file(EKRON_SDL12_DLL NAMES SDL.dll HINTS "${SDL12_DIR}/bin" /opt/sdl12/bin NO_CMAKE_FIND_ROOT_PATH)
+    if(EKRON_SDL12_INCLUDE_DIR AND EKRON_SDL12_LIBRARY)
+        add_library(ekron98_platform_sdl12 STATIC
+            "${_ekron98_dir}/platform/Sdl2Subset.cpp"
+            "${_ekron98_dir}/platform/Platform98Common.cpp"
+            "${_ekron98_dir}/platform/Platform98Input.cpp"
+            "${_ekron98_dir}/platform/Platform98Sdl12.cpp")
+        target_link_libraries(ekron98_platform_sdl12 PUBLIC ekron98_sdl2_headers "${EKRON_SDL12_LIBRARY}" gdi32 user32)
+        set_source_files_properties("${_ekron98_dir}/platform/Platform98Sdl12.cpp" PROPERTIES
+            INCLUDE_DIRECTORIES "${EKRON_SDL12_INCLUDE_DIR}")
+        message(STATUS "Windows 9x platform layers: Win32, SDL 1.2 (${EKRON_SDL12_LIBRARY})")
+    else()
+        message(STATUS "Windows 9x platform layers: Win32 (SDL 1.2 not found, set SDL12_DIR)")
+    endif()
+elseif(ENABLE_DESKTOP_SANDBOX)
     find_package(SDL2 CONFIG QUIET)
     if(TARGET SDL2::SDL2)
         set(EKRON_SDL2_TARGET SDL2::SDL2)
@@ -227,6 +264,8 @@ if(ENABLE_DESKTOP_SANDBOX)
         list(APPEND DESKTOP_SOURCES "${DESKTOP_SRC_DIR}/IntroVideoApple.mm")
         set_source_files_properties("${DESKTOP_SRC_DIR}/IntroVideoApple.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         set(EKRON_INTRO_BACKEND "AVFoundation")
+    elseif(EKRON_INTRO_VIDEO AND EKRON_WINDOWS_98)
+        # Media Foundation came with Vista: no intro video on 9x
     elseif(EKRON_INTRO_VIDEO AND WIN32)
         list(APPEND DESKTOP_SOURCES "${DESKTOP_SRC_DIR}/IntroVideoMediaFoundation.cpp")
         set(EKRON_INTRO_BACKEND "MediaFoundation")
@@ -247,7 +286,7 @@ if(ENABLE_DESKTOP_SANDBOX)
                                 "files (libavformat-dev libavcodec-dev libswscale-dev libswresample-dev).")
         endif()
         list(APPEND DESKTOP_SOURCES "${DESKTOP_SRC_DIR}/IntroVideoNone.cpp")
-        if(EKRON_INTRO_VIDEO)
+        if(EKRON_INTRO_VIDEO AND NOT WIN32)
             message(STATUS "FFmpeg 5.1+ development files not found: the desktop client starts without the intro video "
                            "(install libavformat-dev libavcodec-dev libswscale-dev libswresample-dev)")
         endif()
@@ -354,6 +393,20 @@ if(ENABLE_DESKTOP_SANDBOX)
             target_link_options(ekron-realms PRIVATE -static -Wl,--subsystem,windows)
         elseif(MSVC)
             target_link_options(ekron-realms PRIVATE /ENTRY:mainCRTStartup /MANIFEST:NO)
+        endif()
+        if(EKRON_WINDOWS_98)
+            target_link_libraries(ekron-realms PRIVATE ekron98_platform_win32)
+            if(TARGET ekron98_platform_sdl12)
+                # the same program on SDL 1.2, for machines where ours fails
+                add_executable(ekron-realms-sdl WIN32 "${DESKTOP_SRC_DIR}/main.cpp" "${CMAKE_CURRENT_BINARY_DIR}/ekron-realms.rc")
+                target_link_options(ekron-realms-sdl PRIVATE -static -Wl,--subsystem,windows)
+                target_link_libraries(ekron-realms-sdl PRIVATE ekron_sandbox_objects ekron98_platform_sdl12)
+                if(EKRON_SDL12_DLL)
+                    add_custom_command(TARGET ekron-realms-sdl POST_BUILD
+                        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${EKRON_SDL12_DLL}" "$<TARGET_FILE_DIR:ekron-realms-sdl>"
+                        VERBATIM)
+                endif()
+            endif()
         endif()
     else()
         add_executable(ekron-realms "${DESKTOP_SRC_DIR}/main.cpp")
@@ -493,7 +546,15 @@ if(TARGET ekron-realms)
         # SDL2.dll is the one DLL to ship (MinGW links its runtime statically;
         # MSVC builds use the static CRT, see CMAKE_MSVC_RUNTIME_LIBRARY).
         set(_sdl2_hints "")
-        if(TARGET SDL2::SDL2)
+        if(EKRON_WINDOWS_98)
+            # no SDL2.dll: ekron-realms.exe needs no DLL, ekron-realms-sdl.exe SDL.dll
+            if(TARGET ekron-realms-sdl)
+                install(TARGETS ekron-realms-sdl RUNTIME DESTINATION .)
+                if(EKRON_SDL12_DLL)
+                    install(FILES "${EKRON_SDL12_DLL}" DESTINATION .)
+                endif()
+            endif()
+        elseif(TARGET SDL2::SDL2)
             get_target_property(_sdl2_type SDL2::SDL2 TYPE)
             if(_sdl2_type STREQUAL "SHARED_LIBRARY")
                 foreach(_prop IMPORTED_LOCATION_RELEASE IMPORTED_LOCATION_NOCONFIG IMPORTED_LOCATION IMPORTED_LOCATION_DEBUG)
@@ -512,8 +573,10 @@ if(TARGET ekron-realms)
             get_filename_component(_sdl2_dir "${EKRON_SDL2_LIBRARY}" DIRECTORY)
             list(APPEND _sdl2_hints "${_sdl2_dir}" "${_sdl2_dir}/../bin")
         endif()
-        find_file(EKRON_SDL2_DLL NAMES SDL2.dll HINTS ${_sdl2_hints} NO_CMAKE_FIND_ROOT_PATH
-                  DOC "SDL2.dll copied next to ekron-realms.exe")
+        if(NOT EKRON_WINDOWS_98)
+            find_file(EKRON_SDL2_DLL NAMES SDL2.dll HINTS ${_sdl2_hints} NO_CMAKE_FIND_ROOT_PATH
+                      DOC "SDL2.dll copied next to ekron-realms.exe")
+        endif()
         install(TARGETS ekron-realms RUNTIME DESTINATION .)
         if(EKRON_SDL2_DLL)
             install(FILES "${EKRON_SDL2_DLL}" DESTINATION .)
@@ -521,7 +584,7 @@ if(TARGET ekron-realms)
             add_custom_command(TARGET ekron-realms POST_BUILD
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${EKRON_SDL2_DLL}" "$<TARGET_FILE_DIR:ekron-realms>"
                 VERBATIM)
-        else()
+        elseif(NOT EKRON_WINDOWS_98)
             message(WARNING "SDL2.dll not found; set EKRON_SDL2_DLL so that the package includes it.")
         endif()
         foreach(_ekron_lib IN ITEMS REALMS_PASCAL_CORE REALMS_GAME_MODULE)
@@ -539,8 +602,16 @@ if(TARGET ekron-realms)
             "${SHARED_ASSETS_DIR}/env"
             DESTINATION assets
         )
-        install(FILES "${SHARED_ASSETS_DIR}/intro.mp4" DESTINATION assets)
+        if(NOT EKRON_WINDOWS_98) # no intro video on 9x
+            install(FILES "${SHARED_ASSETS_DIR}/intro.mp4" DESTINATION assets)
+        endif()
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION .)
+        if(EKRON_WINDOWS_98)
+            # Notepad on 98 wants CRLF
+            configure_file("${CMAKE_CURRENT_SOURCE_DIR}/sys/win98/README.txt" "${CMAKE_CURRENT_BINARY_DIR}/README-WINDOWS98.txt"
+                           @ONLY NEWLINE_STYLE CRLF)
+            install(FILES "${CMAKE_CURRENT_BINARY_DIR}/README-WINDOWS98.txt" DESTINATION .)
+        endif()
     else()
         install(TARGETS ekron-realms
             RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
@@ -897,6 +968,15 @@ target_include_directories(realms_fpc_library_environ_test PRIVATE realms/src)
 add_test(NAME realms_fpc_library_environ COMMAND realms_fpc_library_environ_test)
 set_tests_properties(realms_fpc_library_environ PROPERTIES SKIP_RETURN_CODE 77)
 
+# The SDL2 subset of the Windows 9x build on a fake backend (any system).
+add_executable(realms_win98_sdl2_subset_test
+    tests/realms/win98_sdl2_subset_test.cpp
+    sys/win98/platform/Sdl2Subset.cpp
+    sys/win98/platform/Platform98Input.cpp
+)
+target_include_directories(realms_win98_sdl2_subset_test PRIVATE sys/win98/sdl2 sys/win98/platform)
+add_test(NAME realms_win98_sdl2_subset COMMAND realms_win98_sdl2_subset_test)
+
 if(EKRON_SDL2_TARGET)
     # Drop-down console line editing / command submission (no GL needed).
     add_executable(realms_desktop_console_test
@@ -905,6 +985,9 @@ if(EKRON_SDL2_TARGET)
     )
     target_include_directories(realms_desktop_console_test PRIVATE sys/desktop sys/android/app/src/main/cpp)
     target_link_libraries(realms_desktop_console_test PRIVATE realms_engine ${EKRON_SDL2_TARGET})
+    if(TARGET ekron98_platform_win32)
+        target_link_libraries(realms_desktop_console_test PRIVATE ekron98_platform_win32)
+    endif()
     target_compile_definitions(realms_desktop_console_test PRIVATE EKRON_CONSOLE_TEST_NO_RENDERER=1)
     add_test(NAME realms_desktop_console COMMAND realms_desktop_console_test)
     set_tests_properties(realms_desktop_console PROPERTIES ENVIRONMENT "REALMS_CORE=native")
@@ -1002,6 +1085,8 @@ if(WIN32)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64|AARCH64)$" OR
        CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(ARM64|arm64|aarch64)$" OR CMAKE_GENERATOR_PLATFORM STREQUAL "ARM64")
         set(_ekron_windows_arch "arm64")
+    elseif(EKRON_WINDOWS_98)
+        set(_ekron_windows_arch "98") # Windows 95/98/ME (MinGW.org)
     elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
         set(_ekron_windows_arch "x86") # 32-bit: Windows XP SP3 and later
     endif()

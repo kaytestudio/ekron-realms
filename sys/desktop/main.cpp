@@ -1015,7 +1015,14 @@ int main(int argc, char **argv)
         gl = ekron::gl::Api{};
     };
     const std::string rendererChoice = engine.cvarString("vid_renderer", "gl3");
+#if defined(EKRON_WINDOWS_98)
+    // Windows 9x drivers stop at OpenGL 1.x/2.x (sys/win98/platform)
+    const bool wantGl1 = true;
+    (void)forceGl1;
+    (void)rendererChoice;
+#else
     const bool wantGl1 = forceGl1 || rendererChoice == "gl1";
+#endif
     if (!wantGl1) {
         bool glesContext = ekron::gl::preferGles();
         for (int attempt = 0; attempt < 2 && !rendererSlot; ++attempt, glesContext = !glesContext) {

@@ -191,7 +191,7 @@ No Free Pascal release targets aarch64-win64 yet (3.2.4 included), and programs 
 
 ### Windows XP and Vista (32-bit)
 
-A 32-bit build (`ekron-realms-<version>-windows-x86.zip`) runs on Windows XP SP3, Vista and every later 32- or 64-bit Windows. It is cross-built on Linux, in a container that also runs the tests under 32-bit Wine. Without OpenGL 3.3 drivers (GeForce 8, Radeon HD 2000 or newer) the game falls back to its OpenGL 1.x renderer, with simpler lighting ([docs/CONTROLS.md](docs/CONTROLS.md#opengl-1x)); the processor needs SSE2. The intro video needs Windows 7's Media Foundation, so on XP and Vista the game starts without it. Windows 98 and ME can't run this build; [docs/WINDOWS98.md](docs/WINDOWS98.md) lists what a port to them would need.
+A 32-bit build (`ekron-realms-<version>-windows-x86.zip`) runs on Windows XP SP3, Vista and every later 32- or 64-bit Windows. It is cross-built on Linux, in a container that also runs the tests under 32-bit Wine. Without OpenGL 3.3 drivers (GeForce 8, Radeon HD 2000 or newer) the game falls back to its OpenGL 1.x renderer, with simpler lighting ([docs/CONTROLS.md](docs/CONTROLS.md#opengl-1x)); the processor needs SSE2. The intro video needs Windows 7's Media Foundation, so on XP and Vista the game starts without it. Windows 95, 98 and ME have a build of their own, below.
 
 With Docker (Docker Desktop on macOS and Windows, or Docker Engine on Linux), from the repository root:
 
@@ -226,6 +226,17 @@ Two CMake settings do the XP part:
 - `FPC_TARGET_FLAGS` selects Free Pascal's target in a cross build (`-Twin32 -Pi386` here, set automatically from the toolchain). 32-bit Free Pascal code also gets `-CfSSE2`, so its floating point matches the C++ side.
 
 The `windows-x86-zip` job in `desktop-windows.yml` builds the same container on GitHub's Ubuntu runner, and `windows-x86-run` starts the package on Windows Server 2025 (as a 32-bit program under WoW64).
+
+### Windows 95, 98 and ME
+
+`ekron-realms-<version>-windows-98.zip` is built with GCC 9.5 and the MinGW.org runtime, a patched Free Pascal RTL and its own platform layer instead of SDL2 (plus a second exe on SDL 1.2). It always uses the OpenGL 1.x renderer and has no intro video.
+
+```bash
+docker compose run --rm windows-98
+# -> output/ekron-realms-<version>-windows-98.zip, output/windows98-report.txt
+```
+
+[docs/WINDOWS98.md](docs/WINDOWS98.md) has the details: what is in the zip, what changes in the code for 9x, the container and the import check.
 
 ---
 
