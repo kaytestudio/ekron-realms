@@ -84,13 +84,14 @@ set +e
         echo "ctest: exit $?"
         grep -E 'tests passed|\*\*\*|Failed|Not Run' "$build/ctest.log" | head -n 40
         echo
-        echo "Output of the first failing tests:"
-        failed=$(grep -oE 'Test +#[0-9]+: [A-Za-z0-9_]+ \.+\*\*\*' "$build/ctest.log" | awk '{print $3}' | head -n 3)
+        echo "Output of the failing tests:"
+        failed=$(grep -oE 'Test +#[0-9]+: [A-Za-z0-9_]+ \.+\*\*\*Failed' "$build/ctest.log" | awk '{print $3}' | head -n 8)
         for t in $failed; do
             echo "--- $t"
-            (cd "$game" && ctest -R "^$t\$" --output-on-failure --timeout 120 2>&1) |
-                grep -vE '^(Test project|  *Start|Test time|Total Test|The following|Errors while|[0-9]+% tests|-*)$' |
-                grep -vE '^(Test project|  *Start |Total Test time|The following tests|Errors while)' | head -n 20
+            out=$( (cd "$game" && ctest -R "^$t\$" --output-on-failure --timeout 120 2>&1) )
+            { echo "$out" | grep -E 'FAIL|[Aa]ssert|rror|err:|terminate|xception|[0-9]+ checks' | head -n 12
+              echo "$out" | grep -vE '^\s*$|^(Test project|  *Start |Total Test time|The following tests|Errors while|[0-9]+% tests passed)|\(Failed\)$' | tail -n 3
+            } | awk '!seen[$0]++'
         done
         echo
     fi
