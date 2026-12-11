@@ -39,6 +39,10 @@ RUN dpkg --add-architecture i386 && \
         wine wine32:i386 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# winpthreads built for Windows XP (Ubuntu's needs Vista).
+COPY build_winpthreads.sh /tmp/
+RUN sh /tmp/build_winpthreads.sh && rm /tmp/build_winpthreads.sh
+
 # Free Pascal i386-win32 cross compiler (ppcross386) and its RTL.
 COPY build_fpc_cross.sh /tmp/
 RUN FPC_VERSION=${FPC_VERSION} sh /tmp/build_fpc_cross.sh && rm /tmp/build_fpc_cross.sh

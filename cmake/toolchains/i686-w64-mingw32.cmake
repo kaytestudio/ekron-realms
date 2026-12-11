@@ -3,7 +3,7 @@
 #
 #   cmake -S . -B build-windows-x86 -G Ninja \
 #     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/i686-w64-mingw32.cmake \
-#     -DSDL2_DIR=/opt/SDL2/i686-w64-mingw32/lib/cmake/SDL2
+#     -DSDL2_DIR=/opt/SDL2/cmake
 #
 # Debian and Ubuntu ship two thread models of the compiler. The posix one
 # (winpthreads) is used when it is there: its std::thread and std::mutex

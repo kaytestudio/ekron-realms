@@ -277,7 +277,7 @@ def main():
         print("%s: %s, %d imports from %d DLLs%s" % (
             path, cpu, count, len(pe.imports()), ("; delay-loaded: " + ", ".join(delayed)) if delayed else ""))
         for p in problems:
-            print("  missing on Windows %s: %s" % (args.windows, p))
+            print("  missing on Windows %s: %s: %s" % (args.windows, os.path.basename(path), p))
         failures += len(problems)
 
     if failures:
