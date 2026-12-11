@@ -722,6 +722,9 @@ jobs:
           rc=${PIPESTATUS[0]}
           grep -E 'missing on Windows|FAIL|error:|Error' /tmp/build.log | grep -v '^Compile errors' | head -n 40 |
             paste -d '|' - - - - | while IFS= read -r g; do echo "::warning::[windows-98] $g"; done
+          if [ "$rc" != 0 ]; then
+            tail -n 40 /tmp/build.log | cut -c1-400 | paste -d '|' - - - - - - - - | while IFS= read -r g; do echo "::error::[windows-98 tail] $g"; done
+          fi
           if [ -f output/windows98-report.txt ]; then
             sed -n '1,4p;/^Targets that failed/p' output/windows98-report.txt | paste -sd '|' - | sed 's/^/::notice::[windows-98 report] /'
             grep -E 'error:' output/windows98-report.txt | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::notice::[windows-98 report] $g"; done
