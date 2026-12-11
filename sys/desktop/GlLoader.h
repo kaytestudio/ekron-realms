@@ -1,9 +1,14 @@
 #pragma once
 // Self-contained OpenGL 3.3 Core / OpenGL ES 3.0 loader backed by
 // SDL_GL_GetProcAddress. Avoids platform-specific OpenGL header differences
-// and deprecation warnings on macOS & Linux. Every entry point below is in
-// both APIs, so one renderer runs on desktop GL and on GLES-only GPUs
+// and deprecation warnings on macOS & Linux. Every entry point of Api::load
+// is in both APIs, so one renderer runs on desktop GL and on GLES-only GPUs
 // (handhelds such as the Anbernic RG40XXH, Mali-G31).
+//
+// Api::loadLegacy is the other path: an OpenGL 1.1 context or newer
+// (compatibility profile) for the fixed-function renderer
+// (DesktopRendererGL1.cpp, vid_renderer gl1) on GPUs and drivers without
+// OpenGL 3.3, down to Windows' own software OpenGL 1.1.
 
 #if defined(__has_include)
 #if __has_include(<SDL.h>)
@@ -16,11 +21,13 @@
 #else
 #include <SDL.h>
 #endif
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 using GLenum     = unsigned int;
 using GLboolean  = unsigned char;
@@ -109,6 +116,52 @@ constexpr GLenum GL_DEPTH_ATTACHMENT       = 0x8D00;
 constexpr GLenum GL_FRAMEBUFFER            = 0x8D40;
 constexpr GLenum GL_RENDERBUFFER           = 0x8D41;
 
+// OpenGL 1.x fixed function (legacy contexts only)
+constexpr GLenum GL_ZERO                   = 0;
+constexpr GLenum GL_ONE                    = 1;
+constexpr GLenum GL_SRC_COLOR              = 0x0300;
+constexpr GLenum GL_DST_COLOR              = 0x0306;
+constexpr GLenum GL_EQUAL                  = 0x0202;
+constexpr GLenum GL_GREATER                = 0x0204;
+constexpr GLenum GL_GEQUAL                 = 0x0206;
+constexpr GLenum GL_COMPILE                = 0x1300;
+constexpr GLenum GL_UNSIGNED_INT           = 0x1405;
+constexpr GLenum GL_MODELVIEW              = 0x1700;
+constexpr GLenum GL_PROJECTION             = 0x1701;
+constexpr GLenum GL_TEXTURE                = 0x1702;
+constexpr GLenum GL_RGB                    = 0x1907;
+constexpr GLenum GL_SMOOTH                 = 0x1D01;
+constexpr GLenum GL_REPLACE                = 0x1E01;
+constexpr GLenum GL_VENDOR                 = 0x1F00;
+constexpr GLenum GL_RENDERER               = 0x1F01;
+constexpr GLenum GL_VERSION                = 0x1F02;
+constexpr GLenum GL_EXTENSIONS             = 0x1F03;
+constexpr GLenum GL_MODULATE               = 0x2100;
+constexpr GLenum GL_TEXTURE_ENV_MODE       = 0x2200;
+constexpr GLenum GL_TEXTURE_ENV            = 0x2300;
+constexpr GLenum GL_CLAMP                  = 0x2900;
+constexpr GLenum GL_LIGHT_MODEL_TWO_SIDE   = 0x0B52;
+constexpr GLenum GL_LIGHT_MODEL_AMBIENT    = 0x0B53;
+constexpr GLenum GL_LIGHTING               = 0x0B50;
+constexpr GLenum GL_COLOR_MATERIAL         = 0x0B57;
+constexpr GLenum GL_FOG                    = 0x0B60;
+constexpr GLenum GL_FOG_DENSITY            = 0x0B62;
+constexpr GLenum GL_FOG_MODE               = 0x0B65;
+constexpr GLenum GL_FOG_COLOR              = 0x0B66;
+constexpr GLenum GL_NORMALIZE              = 0x0BA1;
+constexpr GLenum GL_ALPHA_TEST             = 0x0BC0;
+constexpr GLenum GL_MAX_TEXTURE_SIZE       = 0x0D33;
+constexpr GLenum GL_EXP2                   = 0x0801;
+constexpr GLenum GL_AMBIENT                = 0x1200;
+constexpr GLenum GL_DIFFUSE                = 0x1201;
+constexpr GLenum GL_POSITION               = 0x1203;
+constexpr GLenum GL_AMBIENT_AND_DIFFUSE    = 0x1602;
+constexpr GLenum GL_LIGHT0                 = 0x4000;
+constexpr GLenum GL_VERTEX_ARRAY           = 0x8074;
+constexpr GLenum GL_NORMAL_ARRAY           = 0x8075;
+constexpr GLenum GL_COLOR_ARRAY            = 0x8076;
+constexpr GLenum GL_TEXTURE_COORD_ARRAY    = 0x8078;
+
 namespace ekron::gl {
 
 using PFN_glViewport               = void (APIENTRYP)(GLint, GLint, GLsizei, GLsizei);
@@ -175,6 +228,36 @@ using PFN_glBindRenderbuffer       = void (APIENTRYP)(GLenum, GLuint);
 using PFN_glRenderbufferStorage    = void (APIENTRYP)(GLenum, GLenum, GLsizei, GLsizei);
 using PFN_glFramebufferRenderbuffer = void (APIENTRYP)(GLenum, GLenum, GLenum, GLuint);
 using PFN_glCheckFramebufferStatus = GLenum (APIENTRYP)(GLenum);
+using PFN_glGetString              = const GLubyte *(APIENTRYP)(GLenum);
+using PFN_glGetIntegerv            = void (APIENTRYP)(GLenum, GLint *);
+// OpenGL 1.1 fixed function
+using PFN_glMatrixMode             = void (APIENTRYP)(GLenum);
+using PFN_glLoadMatrixf            = void (APIENTRYP)(const GLfloat *);
+using PFN_glLoadIdentity           = void (APIENTRYP)(void);
+using PFN_glEnableClientState      = void (APIENTRYP)(GLenum);
+using PFN_glDisableClientState     = void (APIENTRYP)(GLenum);
+using PFN_glVertexPointer          = void (APIENTRYP)(GLint, GLenum, GLsizei, const void *);
+using PFN_glNormalPointer          = void (APIENTRYP)(GLenum, GLsizei, const void *);
+using PFN_glColorPointer           = void (APIENTRYP)(GLint, GLenum, GLsizei, const void *);
+using PFN_glTexCoordPointer        = void (APIENTRYP)(GLint, GLenum, GLsizei, const void *);
+using PFN_glDrawElements           = void (APIENTRYP)(GLenum, GLsizei, GLenum, const void *);
+using PFN_glColor4f                = void (APIENTRYP)(GLfloat, GLfloat, GLfloat, GLfloat);
+using PFN_glTexEnvi                = void (APIENTRYP)(GLenum, GLenum, GLint);
+using PFN_glAlphaFunc              = void (APIENTRYP)(GLenum, GLclampf);
+using PFN_glFogi                   = void (APIENTRYP)(GLenum, GLint);
+using PFN_glFogf                   = void (APIENTRYP)(GLenum, GLfloat);
+using PFN_glFogfv                  = void (APIENTRYP)(GLenum, const GLfloat *);
+using PFN_glLightfv                = void (APIENTRYP)(GLenum, GLenum, const GLfloat *);
+using PFN_glLightModelfv           = void (APIENTRYP)(GLenum, const GLfloat *);
+using PFN_glLightModeli            = void (APIENTRYP)(GLenum, GLint);
+using PFN_glColorMaterial          = void (APIENTRYP)(GLenum, GLenum);
+using PFN_glShadeModel             = void (APIENTRYP)(GLenum);
+using PFN_glGenLists               = GLuint (APIENTRYP)(GLsizei);
+using PFN_glNewList                = void (APIENTRYP)(GLuint, GLenum);
+using PFN_glEndList                = void (APIENTRYP)(void);
+using PFN_glCallList               = void (APIENTRYP)(GLuint);
+using PFN_glDeleteLists            = void (APIENTRYP)(GLuint, GLsizei);
+using PFN_glCopyTexSubImage2D      = void (APIENTRYP)(GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei);
 
 // The renderer's shaders are GLSL 330 core. On OpenGL ES the first line
 // "#version 330 core" becomes this prelude (GLSL ES 3.00 with explicit
@@ -206,6 +289,19 @@ inline bool preferGles() {
 #endif
 }
 
+// SDL attributes for an OpenGL 1.x/2.x context without a profile (the
+// compatibility profile where there are profiles, Apple's legacy 2.1
+// context on macOS); call before SDL_CreateWindow. Below 3.0, SDL creates it
+// the old way (wglCreateContext, glXCreateContext), which any driver takes.
+inline void setLegacyContextAttributes() {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+}
+
 // SDL attributes for the context; call before SDL_CreateWindow.
 inline void setContextAttributes(bool es) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -220,6 +316,17 @@ inline void setContextAttributes(bool es) {
 
 struct Api {
     bool es = false; // an OpenGL ES 3.0 context (see shaderSource)
+    // A legacy context (loadLegacy): fixed function, no shaders, buffers,
+    // vertex arrays, framebuffers, array textures or glGenerateMipmap.
+    bool legacy = false;
+    // What the legacy context has beyond OpenGL 1.1 (always true on the
+    // core and ES contexts): textures of any size, GL_BGRA uploads,
+    // GL_CLAMP_TO_EDGE.
+    bool npot = true;
+    bool bgra = true;
+    bool edgeClamp = true;
+    GLint maxTextureSize = 4096;
+    int versionMajor = 0, versionMinor = 0; // glGetString(GL_VERSION)
     PFN_glViewport                Viewport = nullptr;
     PFN_glClearColor              ClearColor = nullptr;
     PFN_glClear                   Clear = nullptr;
@@ -284,6 +391,130 @@ struct Api {
     PFN_glRenderbufferStorage     RenderbufferStorage = nullptr;
     PFN_glFramebufferRenderbuffer FramebufferRenderbuffer = nullptr;
     PFN_glCheckFramebufferStatus  CheckFramebufferStatus = nullptr;
+    PFN_glGetString               GetString = nullptr;
+    PFN_glGetIntegerv             GetIntegerv = nullptr;
+    // legacy contexts only
+    PFN_glMatrixMode              MatrixMode = nullptr;
+    PFN_glLoadMatrixf             LoadMatrixf = nullptr;
+    PFN_glLoadIdentity            LoadIdentity = nullptr;
+    PFN_glEnableClientState       EnableClientState = nullptr;
+    PFN_glDisableClientState      DisableClientState = nullptr;
+    PFN_glVertexPointer           VertexPointer = nullptr;
+    PFN_glNormalPointer           NormalPointer = nullptr;
+    PFN_glColorPointer            ColorPointer = nullptr;
+    PFN_glTexCoordPointer         TexCoordPointer = nullptr;
+    PFN_glDrawElements            DrawElements = nullptr;
+    PFN_glColor4f                 Color4f = nullptr;
+    PFN_glTexEnvi                 TexEnvi = nullptr;
+    PFN_glAlphaFunc               AlphaFunc = nullptr;
+    PFN_glFogi                    Fogi = nullptr;
+    PFN_glFogf                    Fogf = nullptr;
+    PFN_glFogfv                   Fogfv = nullptr;
+    PFN_glLightfv                 Lightfv = nullptr;
+    PFN_glLightModelfv            LightModelfv = nullptr;
+    PFN_glLightModeli             LightModeli = nullptr;
+    PFN_glColorMaterial           ColorMaterial = nullptr;
+    PFN_glShadeModel              ShadeModel = nullptr;
+    PFN_glGenLists                GenLists = nullptr;
+    PFN_glNewList                 NewList = nullptr;
+    PFN_glEndList                 EndList = nullptr;
+    PFN_glCallList                CallList = nullptr;
+    PFN_glDeleteLists             DeleteLists = nullptr;
+    PFN_glCopyTexSubImage2D       CopyTexSubImage2D = nullptr;
+
+    // "major.minor" at the start of GL_VERSION ("OpenGL ES 3.0 ..." on ES)
+    void readVersion() {
+        versionMajor = versionMinor = 0;
+        const char *v = GetString ? reinterpret_cast<const char *>(GetString(GL_VERSION)) : nullptr;
+        if (!v) return;
+        while (*v && (*v < '0' || *v > '9')) ++v;
+        versionMajor = std::atoi(v);
+        while (*v >= '0' && *v <= '9') ++v;
+        if (*v == '.') versionMinor = std::atoi(v + 1);
+    }
+    bool atLeast(int major, int minor) const {
+        return versionMajor > major || (versionMajor == major && versionMinor >= minor);
+    }
+    // a name in GL_EXTENSIONS (legacy contexts; core ones list them per index)
+    bool hasExtension(const char *name) const {
+        const char *all = GetString ? reinterpret_cast<const char *>(GetString(GL_EXTENSIONS)) : nullptr;
+        if (!all || !name || !*name) return false;
+        const std::string list(all), word(name);
+        for (size_t at = list.find(word); at != std::string::npos; at = list.find(word, at + 1)) {
+            const size_t end = at + word.size();
+            if ((at == 0 || list[at - 1] == ' ') && (end == list.size() || list[end] == ' ')) return true;
+        }
+        return false;
+    }
+
+    // OpenGL 1.1 and the fixed-function calls the GL1 renderer makes.
+    bool loadLegacy() {
+        bool ok = true;
+        auto resolve = [&](auto &fn, const char *name) {
+            void *p = SDL_GL_GetProcAddress(name);
+            if (!p) ok = false;
+            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(p);
+        };
+        resolve(Viewport, "glViewport");
+        resolve(ClearColor, "glClearColor");
+        resolve(Clear, "glClear");
+        resolve(Enable, "glEnable");
+        resolve(Disable, "glDisable");
+        resolve(DepthMask, "glDepthMask");
+        resolve(DepthFunc, "glDepthFunc");
+        resolve(BlendFunc, "glBlendFunc");
+        resolve(PixelStorei, "glPixelStorei");
+        resolve(ReadPixels, "glReadPixels");
+        resolve(DrawArrays, "glDrawArrays");
+        resolve(GenTextures, "glGenTextures");
+        resolve(DeleteTextures, "glDeleteTextures");
+        resolve(BindTexture, "glBindTexture");
+        resolve(TexParameteri, "glTexParameteri");
+        resolve(TexImage2D, "glTexImage2D");
+        resolve(TexSubImage2D, "glTexSubImage2D");
+        resolve(GetError, "glGetError");
+        resolve(GetString, "glGetString");
+        resolve(GetIntegerv, "glGetIntegerv");
+        resolve(MatrixMode, "glMatrixMode");
+        resolve(LoadMatrixf, "glLoadMatrixf");
+        resolve(LoadIdentity, "glLoadIdentity");
+        resolve(EnableClientState, "glEnableClientState");
+        resolve(DisableClientState, "glDisableClientState");
+        resolve(VertexPointer, "glVertexPointer");
+        resolve(NormalPointer, "glNormalPointer");
+        resolve(ColorPointer, "glColorPointer");
+        resolve(TexCoordPointer, "glTexCoordPointer");
+        resolve(DrawElements, "glDrawElements");
+        resolve(Color4f, "glColor4f");
+        resolve(TexEnvi, "glTexEnvi");
+        resolve(AlphaFunc, "glAlphaFunc");
+        resolve(Fogi, "glFogi");
+        resolve(Fogf, "glFogf");
+        resolve(Fogfv, "glFogfv");
+        resolve(Lightfv, "glLightfv");
+        resolve(LightModelfv, "glLightModelfv");
+        resolve(LightModeli, "glLightModeli");
+        resolve(ColorMaterial, "glColorMaterial");
+        resolve(ShadeModel, "glShadeModel");
+        resolve(GenLists, "glGenLists");
+        resolve(NewList, "glNewList");
+        resolve(EndList, "glEndList");
+        resolve(CallList, "glCallList");
+        resolve(DeleteLists, "glDeleteLists");
+        resolve(CopyTexSubImage2D, "glCopyTexSubImage2D");
+        if (!ok) return false;
+        legacy = true;
+        es = false;
+        readVersion();
+        npot = atLeast(2, 0) || hasExtension("GL_ARB_texture_non_power_of_two");
+        bgra = atLeast(1, 2) || hasExtension("GL_EXT_bgra");
+        edgeClamp = atLeast(1, 2) || hasExtension("GL_EXT_texture_edge_clamp") ||
+                    hasExtension("GL_SGIS_texture_edge_clamp");
+        maxTextureSize = 256; // OpenGL 1.1's minimum
+        GetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+        if (maxTextureSize < 64) maxTextureSize = 64;
+        return true;
+    }
 
     bool load() {
         bool ok = true;
@@ -356,8 +587,84 @@ struct Api {
         resolve(RenderbufferStorage, "glRenderbufferStorage");
         resolve(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
         resolve(CheckFramebufferStatus, "glCheckFramebufferStatus");
+        resolve(GetString, "glGetString");
+        resolve(GetIntegerv, "glGetIntegerv");
+        if (ok) readVersion();
         return ok;
     }
 };
+
+// GL_CLAMP_TO_EDGE, or OpenGL 1.1's GL_CLAMP without it
+inline GLint clampToEdge(const Api &gl) {
+    return static_cast<GLint>(gl.edgeClamp ? GL_CLAMP_TO_EDGE : GL_CLAMP);
+}
+
+inline bool isPowerOfTwo(int v) { return v > 0 && (v & (v - 1)) == 0; }
+
+// An RGBA8 image scaled to w x h: the average of the source pixels under each
+// target pixel (the nearest one when enlarging).
+inline std::vector<unsigned char> resampleRgba(const unsigned char *src, int sw, int sh, int dw, int dh) {
+    std::vector<unsigned char> out(size_t(dw) * size_t(dh) * 4);
+    for (int y = 0; y < dh; ++y) {
+        const int y0 = y * sh / dh, y1 = std::max(y0 + 1, (y + 1) * sh / dh);
+        for (int x = 0; x < dw; ++x) {
+            const int x0 = x * sw / dw, x1 = std::max(x0 + 1, (x + 1) * sw / dw);
+            unsigned sum[4] = {0, 0, 0, 0};
+            for (int sy = y0; sy < y1; ++sy)
+                for (int sx = x0; sx < x1; ++sx)
+                    for (int c = 0; c < 4; ++c) sum[c] += src[(size_t(sy) * size_t(sw) + size_t(sx)) * 4 + size_t(c)];
+            const unsigned n = unsigned((y1 - y0) * (x1 - x0));
+            for (int c = 0; c < 4; ++c)
+                out[(size_t(y) * size_t(dw) + size_t(x)) * 4 + size_t(c)] = static_cast<unsigned char>(sum[c] / n);
+        }
+    }
+    return out;
+}
+
+// Uploads an RGBA8 image to the texture bound to GL_TEXTURE_2D, with its
+// mipmaps when `mipmaps`. Core and ES contexts take it as it is
+// (`internalFormat`, glGenerateMipmap). Legacy contexts get GL_RGBA8 (no
+// sRGB textures there), scaled down to GL_MAX_TEXTURE_SIZE and, without
+// non-power-of-two support, to a power of two; mipmaps are made here. The
+// texture coordinates stay 0..1 either way.
+inline void uploadTexture2D(Api &gl, int w, int h, const unsigned char *rgba, bool mipmaps,
+                            GLint internalFormat = static_cast<GLint>(GL_RGBA8)) {
+    if (w <= 0 || h <= 0 || !rgba) return;
+    gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (!gl.legacy) {
+        gl.TexImage2D(GL_TEXTURE_2D, 0, internalFormat, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        if (mipmaps && gl.GenerateMipmap) gl.GenerateMipmap(GL_TEXTURE_2D);
+        return;
+    }
+    auto fit = [&](int v) {
+        int t = v;
+        if (!gl.npot || mipmaps) { // mipmaps on OpenGL 1.x need powers of two too
+            t = 1;
+            while (t * 2 <= v) t *= 2;
+            if (t < v && t * 2 <= gl.maxTextureSize && (v - t) * 2 > t) t *= 2; // the nearer one
+        }
+        return std::max(1, std::min(t, int(gl.maxTextureSize)));
+    };
+    int tw = fit(w), th = fit(h);
+    std::vector<unsigned char> level;
+    const unsigned char *pixels = rgba;
+    if (tw != w || th != h) {
+        level = resampleRgba(rgba, w, h, tw, th);
+        pixels = level.data();
+    }
+    gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA8), tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (!mipmaps) return;
+    std::vector<unsigned char> next;
+    for (int lod = 1; tw > 1 || th > 1; ++lod) {
+        const int nw = std::max(1, tw / 2), nh = std::max(1, th / 2);
+        next = resampleRgba(pixels, tw, th, nw, nh);
+        gl.TexImage2D(GL_TEXTURE_2D, lod, static_cast<GLint>(GL_RGBA8), nw, nh, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                      next.data());
+        level.swap(next);
+        pixels = level.data();
+        tw = nw;
+        th = nh;
+    }
+}
 
 } // namespace ekron::gl

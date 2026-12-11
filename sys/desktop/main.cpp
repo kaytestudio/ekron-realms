@@ -779,6 +779,8 @@ void printHelp(const char *exe) {
         << "                      The EKRON_LANG environment variable is honoured too\n"
         << "  --no-intro          Start without the intro video (also EKRON_NO_INTRO=1);\n"
         << "                      Esc, Space, Enter or a click skip it\n"
+        << "  --gl1               Use the OpenGL 1.x renderer for this run (+set vid_renderer gl1 keeps it);\n"
+        << "                      it is also used when OpenGL 3.3 / ES 3.0 can't be started\n"
         << "  --engine-info       Show which Realms core is active (Free Pascal or C++) and exit\n"
         << "  --quake2 <dir>      A Quake 2 install (the folder holding baseq2/) for its maps, models,\n"
         << "                      textures and sounds (also EKRON_QUAKE2_DIR). baseq2/ in the assets or\n"
@@ -829,6 +831,7 @@ int main(int argc, char **argv)
     int onlinePort = 38475;
     bool headlessSmoke = false;
     bool playIntro = true;
+    bool forceGl1 = false;
     if (const char *env = std::getenv("EKRON_NO_INTRO"); env && env[0] != '\0' && std::string(env) != "0")
         playIntro = false;
     std::optional<i18n::Language> cliLanguage;
@@ -847,6 +850,8 @@ int main(int argc, char **argv)
         }
         if (arg == "--headless-smoke") {
             headlessSmoke = true;
+        } else if (arg == "--gl1") {
+            forceGl1 = true;
         } else if (arg == "--no-intro") {
             playIntro = false;
         } else if (arg == "--engine-info") {
@@ -930,6 +935,9 @@ int main(int argc, char **argv)
     engine.registerCvar("vid_fullscreen", "0", REALMS_CVAR_ARCHIVE);
     engine.registerCvar("r_vsync", "1", REALMS_CVAR_ARCHIVE); // yquake2: 0 off, 1 on, 2 adaptive
     engine.registerCvar("vid_maxfps", "300", REALMS_CVAR_ARCHIVE); // yquake2: frames a second, 1 .. 999
+    // yquake2: "gl3" (OpenGL 3.3 / ES 3.0) or "gl1" (OpenGL 1.x, fixed
+    // function); read once, when the window is made (config.cfg, +set)
+    engine.registerCvar("vid_renderer", "gl3", REALMS_CVAR_ARCHIVE);
     // "map" / "killserver" may run before the GL context exists (+map on the
     // command line, autoexec.cfg): the main loop applies the latest change.
     std::optional<std::string> pendingMapChange;
@@ -974,57 +982,93 @@ int main(int argc, char **argv)
     // OpenGL 3.3 Core, or OpenGL ES 3.0 on GLES-only GPUs (handhelds): the
     // preferred one first (ekron::gl::preferGles), then the other. Some SDL
     // backends fix the API with the window, so each try gets a new window.
+    // When neither starts (or vid_renderer is gl1): an OpenGL 1.x context and
+    // the fixed-function renderer (DesktopRendererGL1.cpp).
     SDL_Window *window = nullptr;
     SDL_GLContext glCtx = nullptr;
-    bool glesContext = ekron::gl::preferGles();
-    for (int attempt = 0; attempt < 2 && !glCtx; ++attempt, glesContext = !glesContext) {
-        const char *api = glesContext ? "OpenGL ES 3.0" : "OpenGL 3.3 Core";
-        ekron::gl::setContextAttributes(glesContext);
-        window = SDL_CreateWindow(
-            i18n::tr(Str::WindowTitle),
-            SDL_WINDOWPOS_CENTERED,
-            SDL_WINDOWPOS_CENTERED,
-            1280,
-            720,
-            SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
-        );
+    ekron::gl::Api gl;
+    std::optional<ekron::desktop::DesktopRenderer> rendererSlot;
+    std::string renderErr;
+    auto createWindow = [&](const char *api) {
+        window = SDL_CreateWindow(i18n::tr(Str::WindowTitle), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+                                  SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
         if (!window) {
             std::cerr << "[Ekron] SDL_CreateWindow (" << api << ") failed: " << SDL_GetError() << "\n";
-            continue;
+            return false;
         }
         glCtx = SDL_GL_CreateContext(window);
-        if (glCtx) break; // keep glesContext: the loop increment is skipped
+        if (glCtx) {
+            SDL_GL_MakeCurrent(window, glCtx);
+            return true;
+        }
         std::cerr << "[Ekron] SDL_GL_CreateContext (" << api << ") failed: " << SDL_GetError() << "\n";
         SDL_DestroyWindow(window);
         window = nullptr;
+        return false;
+    };
+    auto destroyWindow = [&] {
+        rendererSlot.reset();
+        if (glCtx) SDL_GL_DeleteContext(glCtx);
+        if (window) SDL_DestroyWindow(window);
+        glCtx = nullptr;
+        window = nullptr;
+        gl = ekron::gl::Api{};
+    };
+    const std::string rendererChoice = engine.cvarString("vid_renderer", "gl3");
+    const bool wantGl1 = forceGl1 || rendererChoice == "gl1";
+    if (!wantGl1) {
+        bool glesContext = ekron::gl::preferGles();
+        for (int attempt = 0; attempt < 2 && !rendererSlot; ++attempt, glesContext = !glesContext) {
+            const char *api = glesContext ? "OpenGL ES 3.0" : "OpenGL 3.3 Core";
+            ekron::gl::setContextAttributes(glesContext);
+            if (!createWindow(api)) continue;
+            gl.es = glesContext;
+            if (!gl.load()) {
+                std::cerr << "[Ekron] Failed to resolve " << api << " entry points.\n";
+            } else if (gl.versionMajor > 0 && !gl.atLeast(3, glesContext ? 0 : 3)) {
+                std::cerr << "[Ekron] " << api << " asked for, OpenGL " << gl.versionMajor << "." << gl.versionMinor
+                          << " given.\n";
+            } else {
+                rendererSlot.emplace();
+                if (rendererSlot->init(gl, assetRoot, renderErr)) {
+                    std::cout << "[Ekron] " << api << " context\n";
+                    break; // keep this window and context
+                }
+                std::cerr << "[Ekron] Renderer initialization failed (" << api << "):\n" << renderErr << "\n";
+            }
+            destroyWindow();
+        }
     }
-    if (!glCtx) {
+    if (!rendererSlot) {
+        if (!wantGl1) std::cerr << "[Ekron] Falling back to the OpenGL 1.x renderer.\n";
+        ekron::gl::setLegacyContextAttributes();
+        if (createWindow("OpenGL 1.x")) {
+            if (!gl.loadLegacy()) {
+                std::cerr << "[Ekron] Failed to resolve the OpenGL 1.1 entry points.\n";
+            } else {
+                rendererSlot.emplace();
+                renderErr.clear();
+                if (rendererSlot->init(gl, assetRoot, renderErr)) {
+                    auto glString = [&](GLenum name) {
+                        const GLubyte *v = gl.GetString(name);
+                        return v ? std::string(reinterpret_cast<const char *>(v)) : std::string("?");
+                    };
+                    std::cout << "[Ekron] OpenGL 1.x renderer: " << glString(GL_RENDERER) << ", OpenGL "
+                              << glString(GL_VERSION) << "\n";
+                } else {
+                    std::cerr << "[Ekron] Renderer initialization failed (OpenGL 1.x):\n" << renderErr << "\n";
+                    rendererSlot.reset();
+                }
+            }
+            if (!rendererSlot) destroyWindow();
+        }
+    }
+    if (!rendererSlot) {
         SDL_Quit();
         return 1;
     }
-    SDL_GL_MakeCurrent(window, glCtx);
     SDL_GL_SetSwapInterval(1);
-
-    ekron::gl::Api gl;
-    gl.es = glesContext;
-    std::cout << "[Ekron] " << (gl.es ? "OpenGL ES 3.0" : "OpenGL 3.3 Core") << " context\n";
-    if (!gl.load()) {
-        std::cerr << "[Ekron] Failed to resolve " << (gl.es ? "OpenGL ES 3.0" : "OpenGL 3.3 Core") << " entry points.\n";
-        SDL_GL_DeleteContext(glCtx);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
-
-    ekron::desktop::DesktopRenderer renderer;
-    std::string renderErr;
-    if (!renderer.init(gl, assetRoot, renderErr)) {
-        std::cerr << "[Ekron] Renderer initialization failed:\n" << renderErr << "\n";
-        SDL_GL_DeleteContext(glCtx);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
+    ekron::desktop::DesktopRenderer &renderer = *rendererSlot;
 
     // Load 3D GLB models & world state. Parsing runs on a worker thread while
     // the intro video (or the loading screen) plays; GL uploads stay here.
@@ -2635,7 +2679,7 @@ int main(int argc, char **argv)
             if (pixels.empty()) {
                 screenshots.cancel(engine, "the window has no size");
             } else {
-                gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+                if (gl.BindFramebuffer) gl.BindFramebuffer(GL_FRAMEBUFFER, 0); // none on OpenGL 1.x
                 gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
                 gl.ReadPixels(0, 0, drawW, drawH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
                 screenshots.deliver(engine, drawW, drawH, pixels.data(), 4, false, true);

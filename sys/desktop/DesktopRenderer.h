@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -38,6 +39,11 @@ inline bool decodeImageBytes(const unsigned char *data,
     return true;
 }
 
+// Material layer `layer` (0..7: asphalt, concrete, brick, rust, white, wood,
+// fabric, glass) as size x size RGBA8, from assetRoot/textures or a flat
+// fallback colour.
+std::vector<unsigned char> materialLayerRgba(const std::string &assetRoot, int layer, int size);
+
 struct Color {
     float r = 1.0f;
     float g = 1.0f;
@@ -46,7 +52,7 @@ struct Color {
 };
 
 struct UploadedGlMesh {
-    GLuint vao = 0;
+    GLuint vao = 0; // legacy contexts: a display list with the triangles
     GLuint vbo = 0;
     GLsizei count = 0;
     int material = -1;
@@ -86,7 +92,15 @@ private:
 
 class DesktopRenderer {
 public:
+    DesktopRenderer();
+    ~DesktopRenderer();
+    DesktopRenderer(const DesktopRenderer &) = delete;
+    DesktopRenderer &operator=(const DesktopRenderer &) = delete;
+
+    // Picks the renderer by the context: GLSL 3.30 shaders, or the
+    // fixed-function one (DesktopRendererGL1.cpp) on a legacy context.
     bool init(ekron::gl::Api &gl, const std::string &assetRoot, std::string &errorOut);
+    bool legacy() const { return gl1_ != nullptr; }
     void shutdown(ekron::gl::Api &gl);
 
     GLuint loadCatalogIcon(ekron::gl::Api &gl, const std::string &assetRoot, const std::string &iconFile);
@@ -286,6 +300,46 @@ private:
                        float eyeZ,
                        bool hologram,
                        const std::vector<MapModelPose> *poses = nullptr);
+
+    // The fixed-function renderer for legacy contexts (DesktopRendererGL1.cpp):
+    // the same scene with OpenGL 1.1, and with less of it (no dynamic lights,
+    // water warp, vid_gamma or specular highlights).
+    struct Gl1;
+    std::unique_ptr<Gl1> gl1_;
+    bool gl1Init(ekron::gl::Api &gl, const std::string &assetRoot, std::string &errorOut);
+    void gl1Shutdown(ekron::gl::Api &gl);
+    void gl1RenderMonitorPass(ekron::gl::Api &gl, const std::vector<sandbox::MeshVertex> &worldVertices,
+                              const DesktopGltfModel &cityModel, const DesktopGltfModel &carModel,
+                              const std::vector<std::array<float, 16>> &carTransforms, physics::Vec3 eye, float yaw,
+                              float pitch, float roll);
+    void gl1RenderMainWorld(ekron::gl::Api &gl, int drawableW, int drawableH,
+                            const std::vector<sandbox::MeshVertex> &worldVertices,
+                            const std::vector<sandbox::MeshVertex> &ghostVertices, const DesktopGltfModel &cityModel,
+                            const DesktopGltfModel &carModel, const std::vector<std::array<float, 16>> &carTransforms,
+                            const std::array<float, 16> *ghostCarTransform, const DesktopGltfModel *droneModel,
+                            const std::array<float, 16> *droneTransform, const DesktopGltfModel *remoteViewmodel,
+                            bool showMonitorOverlay, physics::Vec3 eye, float yaw, float pitch, float roll);
+    void gl1DrawWorldScene(ekron::gl::Api &gl, int x, int y, int viewW, int viewH,
+                           const std::vector<sandbox::MeshVertex> &worldVertices, const DesktopGltfModel &cityModel,
+                           const DesktopGltfModel &carModel, const std::vector<std::array<float, 16>> &carTransforms,
+                           physics::Vec3 eye, float yaw, float pitch, float roll);
+    void gl1DrawGltfModel(ekron::gl::Api &gl, const DesktopGltfModel &model, const std::array<float, 16> &view,
+                          const std::array<float, 16> &transform, float eyeX, float eyeZ, bool hologram,
+                          const std::vector<MapModelPose> *poses = nullptr);
+    void gl1SetMapGeometry(ekron::gl::Api &gl, const std::vector<sandbox::MeshVertex> &vertices);
+    void gl1SetMapLightmap(ekron::gl::Api &gl, const std::vector<float> &uvs, int width, int height,
+                           const std::vector<uint8_t> &rgba);
+    void gl1UpdateMapLightmap(ekron::gl::Api &gl, const std::vector<uint8_t> &rgba);
+    bool gl1SetMapTextures(ekron::gl::Api &gl, int size, int count, const std::vector<uint8_t> &rgba);
+    void gl1SetMapSky(ekron::gl::Api &gl, int size, const std::vector<uint8_t> &rgba);
+    void gl1ClearMapGeometry(ekron::gl::Api &gl);
+    void gl1SetMapEntities(const std::vector<EntityVertex> &vertices, std::vector<EntityBatch> batches);
+    void gl1SetMapEffects(const std::vector<EffectVertex> &vertices, std::vector<DynamicLight> lights);
+    void gl1RenderMapWorld(ekron::gl::Api &gl, int drawableW, int drawableH, const DesktopGltfModel *mapModel,
+                           physics::Vec3 eye, float yaw, float pitch, float roll, const realms::ViewRect *view);
+    void gl1DrawMapTriangles(ekron::gl::Api &gl, const std::array<float, 16> &view, int pass);
+    void gl1FlushUi(ekron::gl::Api &gl, int drawableW, int drawableH);
+    GLuint gl1LoadCatalogIcon(ekron::gl::Api &gl, const std::string &assetRoot, const std::string &iconFile);
 
     GLuint compileProgram(ekron::gl::Api &gl, const char *vsSrc, const char *fsSrc, std::string &errOut);
     void applyMapLights(ekron::gl::Api &gl, GLuint prog) const;
