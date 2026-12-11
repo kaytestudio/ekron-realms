@@ -78,7 +78,7 @@ using i18n::Str;
 
 namespace {
 
-constexpr const char *kAppVersion = "1.0.0";
+constexpr const char *kAppVersion = "1.0.1";
 
 const char *platformName() {
 #if defined(__APPLE__)

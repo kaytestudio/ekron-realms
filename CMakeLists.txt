@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16...3.31)
-project(EkronRealms VERSION 1.0.0 LANGUAGES C CXX)
+project(EkronRealms VERSION 1.0.1 LANGUAGES C CXX)
 
 if(MSVC)
     # Before any target: static CRT for everything (no Visual C++
