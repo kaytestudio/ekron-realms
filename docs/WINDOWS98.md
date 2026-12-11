@@ -1,6 +1,6 @@
 # Windows 98 and ME: what a port would need
 
-The 32-bit Windows build (`ekron-realms-<version>-windows-x86.zip`, see [BUILD.md](../BUILD.md#windows-xp-and-vista-32-bit)) starts at Windows XP SP3. Windows 98 and ME are a different system (Windows 9x, not NT), and nearly every layer of the game would have to change for them. This is the list of what blocks it and what could replace it. Only the renderer is done.
+The 32-bit Windows build (`ekron-realms-<version>-windows-x86.zip`, see [BUILD.md](../BUILD.md#windows-xp-and-vista-32-bit)) starts at Windows XP SP3. Windows 98 and ME are a different system (Windows 9x, not NT), and nearly every layer of the game would have to change for them. This is the list of what blocks it and what could replace it. The renderer, the toolchain and the import check are done; the game itself doesn't build for 98 yet.
 
 ## What blocks it
 
@@ -12,7 +12,7 @@ The 32-bit Windows build (`ekron-realms-<version>-windows-x86.zip`, see [BUILD.m
 | Networking | `getaddrinfo` (`realms/src/Net.cpp`) | `getaddrinfo` is Windows XP's; Windows 98 has `gethostbyname` (Winsock 2 is there, as an update on Windows 95). |
 | Free Pascal core and game | Free Pascal 3.2.2, i386-win32 | The i386-win32 target is the same one, but Free Pascal 3.x programs are not tested on Windows 9x any more; whether the RTL's `SysUtils` and the DLL start-up work there has to be tried. |
 | Intro video | Media Foundation (Windows 7) | Already skipped on XP and Vista; on 98 too. |
-| Import check | `tools/check_pe_imports.py --windows xp` | Its export lists are ReactOS's (Windows Server 2003). Windows 98 would need its own lists of what `kernel32.dll`, `user32.dll`, `gdi32.dll`, `msvcrt.dll`, `ws2_32.dll` and `opengl32.dll` export. |
+| Import check | `tools/check_pe_imports.py --windows xp` | Done: `--windows 98` takes the XP lists, removes every function that [KernelEx](https://github.com/metaxor/KernelEx) (the compatibility layer for 98 SE and ME) had to add or stub, accepts only DLLs that come with 98 SE and PE headers up to 4.10. It is stricter than a real 98, never looser, as far as KernelEx's lists go. |
 
 The game's data is also large for a machine of that time: the city models and textures in `sys/android/app/src/main/assets` load into memory together, and a Windows 98 PC typically has 64 to 256 MB.
 
@@ -20,6 +20,8 @@ The game's data is also large for a machine of that time: the city models and te
 
 1. **Renderer (done):** the OpenGL 1.x renderer behind the same interface as the OpenGL 3.3 one, chosen when the driver has no 3.3. It also runs old XP machines (GeForce FX, Intel GMA). CI draws a frame with it on Mesa's llvmpipe; it hasn't been tried on a real Windows 98 driver.
 2. **Platform layer:** a Win32 window, input (`WM_*` messages, DirectInput or `joyGetPosEx`) and sound (`waveOut` or DirectSound) layer next to the SDL2 one, or SDL 1.2.
-3. **Toolchain:** a container with MinGW.org GCC (or another compiler that still targets Windows 9x), with `std::filesystem`, `std::thread` and `getaddrinfo` replaced where it builds.
-4. **Checks:** Windows 98 export lists for `check_pe_imports.py`. Wine can be set to report Windows 98 (`winecfg`), but it still has the NT functions, so only the import check or a real Windows 98 (or a virtual machine) shows what is missing.
+3. **Toolchain (done):** `tools/docker/windows-98.Dockerfile` builds GCC 9.5 for `i686-pc-mingw32` with the MinGW.org runtime (WSL 5.4.2: `msvcrt.dll` and the ANSI API, libgcc and libstdc++ linked in, win32 threads, i686 and later), SDL 1.2 and the Free Pascal cross compiler, with Wine set to Windows 98. `cmake/toolchains/i686-pc-mingw32.cmake` is the CMake side. Left: `std::filesystem`, `std::thread`/`std::mutex` (GCC 9's win32 threads have neither) and `getaddrinfo` replaced in the code.
+4. **Checks (done):** `check_pe_imports.py --windows 98`. Wine can be set to report Windows 98, but it still has the NT functions, so only the import check or a real Windows 98 (or a virtual machine) shows what is missing.
+
+`docker compose run --rm windows-98` (`tools/build_windows_98.sh`) builds `tools/win98/probe.cpp`, checks it and `SDL.dll` for Windows 98, runs it under Wine and puts `ekron-realms-<version>-windows98-probe.zip` in `output/`: the probe and SDL.dll, for a first try on a real Windows 98 (`probe98 > probe98.txt`, every line should say ok). It also writes `output/windows98-report.txt`: the project configured with the 9x compiler, built as far as it goes, the compile errors and the imports of what was built. CI does the same (job "Windows 98 toolchain and probe", artifact `ekron-realms-windows98-probe`), and the XP job lists what its package imports that 98 lacks.
 5. **Data:** smaller textures and fewer props for low-memory machines.

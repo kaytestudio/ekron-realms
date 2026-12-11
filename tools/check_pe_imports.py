@@ -16,17 +16,47 @@ are listed but not checked: they are only resolved when called.
 
 Also checked: the PE header's OS and subsystem versions (Windows XP refuses
 a program that asks for 6.0) and that the program is not for another CPU.
+
+--windows 98 has no list of its own: it takes Windows XP's and removes
+every function that KernelEx (the compatibility layer for Windows 98 SE and
+ME) had to add or stub because 98 doesn't have it or only has an empty stub
+(most of the W functions), and only knows the DLLs that come with 98 SE.
+KernelEx's lists are downloaded the same way, from a pinned commit.
 """
 
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
 import urllib.request
 
 REACTOS_COMMIT = "ec1f4c06a91f6e20be0b451fcfae4c23710ffdb2"
-RAW_URL = "https://raw.githubusercontent.com/reactos/reactos/{commit}/{path}"
+
+KERNELEX_REPO = "metaxor/KernelEx"
+KERNELEX_COMMIT = "31cdfc3560fc116637ee8ed7be31b12f3aacf5d1"
+
+# DLL -> KernelEx's lists of what it adds to it.
+KERNELEX_LISTS = {
+    "advapi32.dll": ["apilibs/kexbases/Advapi32/_advapi32_apilist.c", "apilibs/kexbasen/advapi32/_advapi32_apilist.c"],
+    "comctl32.dll": ["apilibs/kexbases/comctl32/_comctl32_apilist.c"],
+    "comdlg32.dll": ["apilibs/kexbases/comdlg32/_comdlg32_apilist.c", "apilibs/kexbasen/comdlg32/_comdlg32_apilist.c"],
+    "gdi32.dll": ["apilibs/kexbases/Gdi32/_gdi32_apilist.c", "apilibs/kexbasen/gdi32/_gdi32_apilist.c"],
+    "kernel32.dll": ["apilibs/kexbases/Kernel32/_kernel32_apilist.c", "apilibs/kexbasen/kernel32/_kernel32_apilist.c"],
+    "ole32.dll": ["apilibs/kexbasen/ole32/_ole32_apilist.c"],
+    "shell32.dll": ["apilibs/kexbases/shell32/_shell32_apilist.c", "apilibs/kexbasen/shell32/_shell32_apilist.c"],
+    "user32.dll": ["apilibs/kexbases/User32/_user32_apilist.c", "apilibs/kexbasen/user32/_user32_apilist.c"],
+    "version.dll": ["apilibs/kexbases/version/_version_apilist.c"],
+    "winmm.dll": ["apilibs/kexbasen/winmm/_winmm_apilist.c"],
+    "winspool.drv": ["apilibs/kexbasen/winspool/_winspool_apilist.c"],
+    "ws2_32.dll": ["apilibs/kexbasen/ws2_32/_ws2_32_apilist.c"],
+}
+
+# The system DLLs of Windows 98 SE that are in SPECS too.
+WIN98_DLLS = {"advapi32.dll", "comctl32.dll", "comdlg32.dll", "gdi32.dll", "imm32.dll", "kernel32.dll",
+              "msvcrt.dll", "ole32.dll", "oleaut32.dll", "opengl32.dll", "shell32.dll", "user32.dll",
+              "version.dll", "winmm.dll", "winspool.drv", "ws2_32.dll", "wsock32.dll"}
 
 # DLL -> its .spec file in the ReactOS tree.
 SPECS = {
@@ -69,8 +99,43 @@ NOT_IN_XP = {
                      "GetProcessIdOfThread", "SetThreadStackGuarantee"},
 }
 
-WINDOWS = {"xp": 0x501, "2003": 0x502, "vista": 0x600, "7": 0x601}
+WINDOWS = {"98": 0x40A, "xp": 0x501, "2003": 0x502, "vista": 0x600, "7": 0x601}
 MACHINES = {0x14C: "i386", 0x8664: "x86_64", 0xAA64: "arm64", 0x1C4: "arm"}
+
+
+def download(repo, commit, path, local):
+    if os.path.exists(local):
+        return
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    url = "https://raw.githubusercontent.com/%s/%s/%s" % (repo, commit, path)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            data = r.read()
+    except OSError:
+        # Where raw.githubusercontent.com is blocked, the GitHub CLI may still work.
+        data = subprocess.run(["gh", "api", "repos/%s/contents/%s?ref=%s" % (repo, path, commit),
+                               "-H", "Accept: application/vnd.github.raw"],
+                              check=True, capture_output=True).stdout
+    with open(local + ".part", "wb") as f:
+        f.write(data)
+    os.replace(local + ".part", local)
+
+
+def kernelex_missing(spec_dir, dll):
+    """Functions of that DLL that Windows 98 doesn't have or only stubs.
+
+    KernelEx's API lists have lines like DECL_API("CreateFileW", CreateFileW_new):
+    _new and _stub are functions it adds, _fix ones that 98 has with a bug,
+    which programs can still import."""
+    names = set()
+    for path in KERNELEX_LISTS.get(dll, []):
+        local = os.path.join(spec_dir, "kernelex-" + KERNELEX_COMMIT[:12], path.replace("/", "_"))
+        download(KERNELEX_REPO, KERNELEX_COMMIT, path, local)
+        with open(local, encoding="latin-1") as f:
+            for name, impl in re.findall(r'DECL_API\("([A-Za-z_][A-Za-z0-9_]*)",\s*([A-Za-z0-9_]+)\)', f.read()):
+                if not impl.endswith("_fix"):
+                    names.add(name)
+    return names
 
 
 def fetch_specs(spec_dir, dlls):
@@ -80,20 +145,7 @@ def fetch_specs(spec_dir, dlls):
         if dll not in SPECS:
             continue
         local = os.path.join(spec_dir, REACTOS_COMMIT[:12], os.path.basename(SPECS[dll]))
-        if not os.path.exists(local):
-            os.makedirs(os.path.dirname(local), exist_ok=True)
-            url = RAW_URL.format(commit=REACTOS_COMMIT, path=SPECS[dll])
-            try:
-                with urllib.request.urlopen(url, timeout=60) as r:
-                    data = r.read()
-            except OSError:
-                # Where raw.githubusercontent.com is blocked, the GitHub CLI may still work.
-                data = subprocess.run(["gh", "api", "repos/reactos/reactos/contents/%s?ref=%s" % (SPECS[dll], REACTOS_COMMIT),
-                                       "-H", "Accept: application/vnd.github.raw"],
-                                      check=True, capture_output=True).stdout
-            with open(local + ".part", "wb") as f:
-                f.write(data)
-            os.replace(local + ".part", local)
+        download("reactos/reactos", REACTOS_COMMIT, SPECS[dll], local)
         paths[dll] = local
     return paths
 
@@ -243,6 +295,9 @@ def main():
     shipped = {os.path.basename(f).lower() for f in args.files} | {d.lower() for d in args.allow_dll}
     files = [(f, PE(f)) for f in args.files]
     dlls = {name.lower() for _, pe in files for name, _ in pe.imports()}
+    win98 = target < 0x500
+    if win98:
+        dlls &= WIN98_DLLS
     specs = fetch_specs(args.spec_dir, dlls)
     cache = {}
     failures = 0
@@ -259,13 +314,18 @@ def main():
             count += len(funcs)
             if key in shipped:
                 continue
-            if key not in specs:
+            if key not in specs or (win98 and key not in WIN98_DLLS):
                 problems.append("%s: not a DLL this check knows on Windows %s" % (dll, args.windows))
                 continue
             if (key, cpu) not in cache:
-                cache[(key, cpu)] = parse_spec(specs[key], target, cpu)
+                # Windows 98: XP's list less what it is missing.
+                names, ordinals = parse_spec(specs[key], 0x501 if win98 else target, cpu)
+                if win98:
+                    names = names - kernelex_missing(args.spec_dir, key)
+                    ordinals = set()  # ordinals differ between 98 and NT
+                cache[(key, cpu)] = names, ordinals
             names, ordinals = cache[(key, cpu)]
-            if target < 0x502:
+            if target < 0x502:  # also Windows 98
                 names = names - NOT_IN_XP.get(key, set())
             for kind, f in funcs:
                 if kind == "#":
