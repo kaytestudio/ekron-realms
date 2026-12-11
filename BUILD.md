@@ -1,49 +1,40 @@
-# Building Realms
+# Building Ekron Realms
 
-This document describes how to build the Realms project using CMake on Windows, macOS, and Linux.
+How to build the desktop client on macOS, Windows, Linux and aarch64 handhelds, and where to look for Android and iOS. Everything is one CMake project.
 
-## Table of Contents
-
-- [Prerequisites](#prerequisites)
-- [Quick Start](#quick-start)
-- [Platform-Specific Instructions](#platform-specific-instructions)
-  - [macOS](#macos)
-  - [Windows 11](#windows-11)
-  - [Handhelds (Anbernic RG40XXH, PortMaster)](#handhelds-anbernic-rg40xxh-portmaster)
-  - [Linux](#linux)
-- [Build Types](#build-types)
-- [Build Targets](#build-targets)
-- [Advanced Configuration](#advanced-configuration)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [macOS](#macos)
+- [Windows 11](#windows-11)
+- [Handhelds (Anbernic RG40XXH, PortMaster)](#handhelds-anbernic-rg40xxh-portmaster)
+- [Linux](#linux)
+- [Options and targets](#options-and-targets)
+- [Free Pascal programs and tools](#free-pascal-programs-and-tools)
 - [Android and iOS](#android-and-ios)
+- [Realms Engine (Pascal core + C++ bridge)](#realms-engine-pascal-core--c-bridge)
+- [Tests](#tests)
+- [Packages and releases](#packages-and-releases)
 - [Troubleshooting](#troubleshooting)
 
 ---
 
-## Prerequisites
+## Requirements
 
-### Required
+- CMake 3.16 or newer and a C++17 compiler (Clang, GCC, MinGW-w64 or Visual Studio 2022)
+- SDL2 with its development files
+- Ninja (optional, faster than make)
+- Free Pascal 3.2 or newer (optional). Without it you only get the C++ client: it uses the C++ reference core instead of the Pascal one, Quake 2 maps open but the Quake 2 game code doesn't run, and there is no `realms-pascal` or `realms-launcher`.
+- Lazarus (optional), only for `lazbuild` and the `.lpi` projects. CMake doesn't use it.
 
-- **CMake** 3.16 or higher
-- **Free Pascal Compiler (FPC)** 3.2.0 or higher
-- **Lazarus IDE** 2.0.0 or higher (optional, but recommended)
-
-### Installation
-
-#### macOS
+### On macOS
 
 ```bash
-# Using Homebrew
-brew install cmake
-brew install fpc
-brew install lazarus
-
-# Or using MacPorts
-sudo port install cmake
-sudo port install fpc
-sudo port install lazarus
+brew install cmake ninja sdl2 fpc
 ```
 
-#### Windows 11
+This is what CI installs. The intro video plays through AVFoundation, so nothing else is needed.
+
+### On Windows 11
 
 The desktop client builds with MinGW-w64 from [MSYS2](https://www.msys2.org/) (the toolchain of the release package) or with Visual Studio 2022. See [Windows 11](#windows-11) below.
 
@@ -51,7 +42,7 @@ The desktop client builds with MinGW-w64 from [MSYS2](https://www.msys2.org/) (t
 2. SDL2: the official development package from the [SDL 2 releases](https://github.com/libsdl-org/SDL/releases): `SDL2-devel-2.x.y-mingw.tar.gz` for MinGW, `SDL2-devel-2.x.y-VC.zip` for Visual Studio
 3. Optional, for the Free Pascal Realms core and the Quake 2 game module: [Lazarus](https://www.lazarus-ide.org/index.php?page=downloads) 64-bit (includes FPC; default location `C:\lazarus`), or FPC standalone from [FreePascal.org](https://www.freepascal.org/download.html)
 
-#### Linux (Debian/Ubuntu)
+### On Debian and Ubuntu
 
 ```bash
 sudo apt-get update
@@ -63,88 +54,88 @@ sudo apt-get install -y lazarus   # optional, for lazbuild
 
 `fpc` is only needed for the Pascal core, the game module and `realms-pascal`; `libssl-dev` only for the online presence client; the FFmpeg packages only for the intro video (`intro.mp4` at startup; without them the game starts straight away). macOS plays the intro through AVFoundation and needs nothing extra.
 
-#### Linux (Fedora/RHEL)
+### On Fedora
 
 ```bash
-sudo dnf install cmake gcc
-sudo dnf install fpc
-sudo dnf install lazarus
+sudo dnf install gcc-c++ cmake ninja-build SDL2-devel mesa-libGL-devel openssl-devel fpc
 ```
 
-#### Linux (Arch)
+### On Arch Linux
 
 ```bash
-sudo pacman -S cmake
-sudo pacman -S fpc
-sudo pacman -S lazarus
+sudo pacman -S --needed base-devel cmake ninja sdl2-compat openssl fpc
 ```
+
+CI only builds on Debian and Ubuntu, so the Fedora and Arch package lists aren't tested. Add FFmpeg's development packages for the intro video.
 
 ---
 
-## Quick Start
+## Quick start
 
 ```bash
-# 1. Clone the repository (or navigate to project directory)
-cd /path/to/realms
-
-# 2. Create build directory
-mkdir build
-cd build
-
-# 3. Configure the project
-cmake -DCMAKE_BUILD_TYPE=Release ..
-
-# 4. Build
-cmake --build .
-
-# 5. Run
-./ekron-realms              # Linux/macOS
-.\ekron-realms.exe          # Windows (Release\ekron-realms.exe with Visual Studio)
+git clone https://github.com/kaytestudio/ekron-realms.git
+cd ekron-realms
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure    # optional
 ```
+
+Then run it from the repository root:
+
+| OS | Command |
+| :--- | :--- |
+| Linux | `./build/ekron-realms` |
+| macOS | `open build/EkronRealms.app`, or `build/EkronRealms.app/Contents/MacOS/EkronRealms` to see the log |
+| Windows | `.\build\ekron-realms.exe` (`.\build\Release\ekron-realms.exe` with Visual Studio) |
+
+A build-tree client finds its assets in `sys/android/app/src/main/assets` by itself. `--assets <dir>` or `EKRON_ASSETS_DIR` points it somewhere else. `--help` lists the other flags, and [docs/CONTROLS.md](docs/CONTROLS.md) has the controls and console commands.
+
+For Quake 2 maps, copy Quake 2's `baseq2` folder (with `pak0.pak`) into the user data folder (below) or pass `--quake2 <dir>`, then start with `+map base1`. `--engine-info` shows which core, game module and Quake 2 data were found.
+
+| OS | User data (settings, saves, demos, `baseq2/`) |
+| :--- | :--- |
+| Linux | `~/.local/share/KayteStudio/EkronRealms/` |
+| macOS | `~/Library/Application Support/KayteStudio/EkronRealms/` |
+| Windows | `%APPDATA%\KayteStudio\EkronRealms\` |
 
 ---
 
-## Platform-Specific Instructions
-
-### macOS
-
-#### Intel Macs
+## macOS
 
 ```bash
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
-cmake --build .
-./realms
+brew install cmake ninja sdl2 fpc
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(sysctl -n hw.ncpu)"
+open build/EkronRealms.app
 ```
 
-#### Apple Silicon (M1/M2/M3/M4)
+The build makes `build/EkronRealms.app`:
+
+- `Contents/MacOS/EkronRealms`: the game. With Free Pascal, also `realms-pascal` and `realms-launcher`.
+- `Contents/Frameworks/`: with Free Pascal, `librealms_core.dylib`, `librealms_game.dylib` (the Quake 2 game module) and `libekron_sandbox.dylib`.
+- `Contents/Resources/`: the assets and the intro video.
+
+To see the log, start the program inside the app from a terminal:
 
 ```bash
-mkdir build && cd build
-
-# CMake will automatically detect ARM64 architecture
-cmake -DCMAKE_BUILD_TYPE=Release ..
-cmake --build .
-./realms
+build/EkronRealms.app/Contents/MacOS/EkronRealms
+build/EkronRealms.app/Contents/MacOS/EkronRealms --quake2 ~/quake2 +map base1
 ```
 
-**Note**: If you have both Intel and Apple Silicon FPC installed, CMake will use the native architecture by default.
+Some things to know:
 
-#### Creating macOS App Bundle (Optional)
+- **SDL2 isn't bundled.** The app uses Homebrew's SDL2, so it only runs on a Mac that has it. To give the app to someone else, copy `libSDL2` (and `libSDL3`, which Homebrew's SDL2 now loads) into `Contents/Frameworks`, point the binaries at them with `install_name_tool`, and sign the app. The "Bundle SDL2 framework library and ad-hoc sign .app" step of `.github/workflows/desktop-macos.yml` does all of that, and ends with `codesign --force --deep --sign - build/EkronRealms.app`.
+- **Apple Silicon and Intel.** CI builds on Apple Silicon (`macos-26`), for the Mac's own architecture. An Intel Mac with the Intel Homebrew should build the same way, but CI doesn't test it. See [Wrong architecture](#wrong-architecture-on-macos) if Free Pascal targets the wrong one.
+- **Downloaded releases.** `ekron-realms-<version>-macos-unsigned.app.zip` from the [releases](https://github.com/kaytestudio/ekron-realms/releases) is that same app with SDL2 bundled. It is only ad-hoc signed and not notarised, so the first time, right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine EkronRealms.app`.
+- **Packages.** `cpack` in `build/` makes a `.dmg` and a `.tar.gz` of the app. They don't include SDL2 either; the releases zip the bundled app instead.
 
-```bash
-# Build and package
-cmake --build .
-cpack -G DragNDrop
+---
 
-# This creates a .dmg file in the build directory
-```
-
-### Windows 11
+## Windows 11
 
 The native C++ client (`ekron-realms.exe`, SDL2 + OpenGL) runs on 64-bit Windows 10 and 11, x64 and ARM64. CI (`.github/workflows/desktop-windows.yml`) builds it on Windows Server 2025, the server edition of Windows 11 24H2, with both toolchains below, and makes the release ZIP with MinGW.
 
-#### MinGW-w64 (MSYS2 UCRT64)
+### MinGW-w64 (MSYS2 UCRT64)
 
 In an MSYS2 **UCRT64** shell, with the SDL2 MinGW package unpacked to `C:/SDL2` and, optionally, Lazarus in `C:\lazarus`:
 
@@ -159,7 +150,7 @@ ctest --test-dir build --output-on-failure
 
 `ekron-realms.exe` links the C++ runtime statically; `SDL2.dll` is copied next to it, and FPC (when found) adds `realms_core.dll` and `realms_game.dll`, so the build folder runs as is.
 
-#### Visual Studio 2022
+### Visual Studio 2022
 
 From a Developer PowerShell, with the SDL2 VC package unpacked to `C:\SDL2`:
 
@@ -172,7 +163,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 The Visual C++ runtime is linked statically (`/MT`), so the exe does not need the VC++ redistributable. The Free Pascal DLLs can be built by the same configure step when `FPC_EXECUTABLE` is set (or `fpc` is on `PATH`).
 
-#### Windows notes
+### Windows notes
 
 - **Package**: `cpack -G ZIP` (the default generator on Windows) makes `ekron-realms-<version>-windows-x64.zip` (`-windows-arm64.zip` from an ARM64 build), a portable folder with `ekron-realms.exe`, `SDL2.dll`, the Free Pascal DLLs and `assets\`. Unzip it anywhere; there is no installer.
 - **User data** (saves, settings): `%APPDATA%\KayteStudio\EkronRealms\`. Quake 2's `baseq2` folder (with `pak0.pak`) is found there or in `assets\`, or pass `--quake2 <dir>` / `EKRON_QUAKE2_DIR`; `--engine-info` shows what is found.
@@ -181,7 +172,7 @@ The Visual C++ runtime is linked statically (`/MT`), so the exe does not need th
 - **Not on Windows**: the Free Pascal launcher programs (`realms-launcher`, `realms-pascal`, which use the Unix sys layer) and the experimental online presence (POSIX sockets + OpenSSL). The legacy `sys/win32` and `sys/win64` Pascal sources are not built.
 - **SmartScreen**: the release exe is not code-signed, so Windows may warn on first start: **More info**, then **Run anyway**.
 
-#### Windows 11 on ARM (ARM64)
+### Windows 11 on ARM (ARM64)
 
 The same client builds natively for ARM64 (Snapdragon X and other ARM64 PCs) with LLVM-MinGW, in an MSYS2 **CLANGARM64** shell (`pacman -S mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-ninja`). The SDL2 MinGW package has no ARM64 build, so build SDL2 from its source release first:
 
@@ -198,7 +189,9 @@ cmake --build build
 
 No Free Pascal release targets aarch64-win64 yet (3.2.4 included), and programs from the aarch64-win64 compiler on Free Pascal's main branch still crash at startup (tried at `37918075`: even an empty program). The `windows-arm64-zip` job in `desktop-windows.yml` (GitHub's `windows-11-arm` runner) therefore builds the compiler from [Tino Teuber's fork](https://gitlab.com/tino-teuber/fpc-source) of main, which carries the aarch64-win64 fixes, at a pinned commit. It uses the Lazarus x86_64 compiler, which runs under Windows 11's x64 emulation: `make -C compiler cycle CPU_TARGET=aarch64 OS_TARGET=win64 BINUTILSPREFIX= NoNativeBinaries=1` makes the cross compiler `ppcrossa64.exe`, an x86_64 program, and then `make -C rtl all FPC=<ppcrossa64.exe> CPU_TARGET=aarch64 OS_TARGET=win64 BINUTILSPREFIX=` builds the RTL. Both need clang on `PATH` as the assembler. An `fpc.cfg` next to `ppcrossa64.exe` holding `-Fu<the RTL units>` is all the core and the game module need. Before building the game, the job checks that the compiler's programs run and that one of its DLLs loads into a clang program and handles a Pascal exception. In an MSYS2 shell, set `MSYS2_ARG_CONV_EXCL='*'` before running the compiler by hand, or MSYS2 rewrites `-FuC:/...` arguments. Without `FPC_EXECUTABLE`, the build uses the C++ reference core, and map mode runs without the game.
 
-### Handhelds (Anbernic RG40XXH, PortMaster)
+---
+
+## Handhelds (Anbernic RG40XXH, PortMaster)
 
 The desktop client also runs on aarch64 Linux handhelds that have only OpenGL ES and a gamepad, such as the Anbernic RG40XXH (Allwinner H700, Mali-G31, 640x480), packaged as a [PortMaster](https://portmaster.games/) port. `-DEKRON_GLES=ON` makes OpenGL ES 3.0 the first choice (the desktop builds try OpenGL 3.3 Core first and fall back to ES); `EKRON_GLES=1` or `EKRON_GLES=0` in the environment overrides it in any build. On an aarch64 Linux machine or container, preferably with glibc 2.35 or older (Ubuntu 22.04) so the binary runs on the handheld firmwares:
 
@@ -212,147 +205,62 @@ tools/make_portmaster_zip.sh build ekron-realms-portmaster-aarch64.zip
 
 `tools/make_portmaster_zip.sh` installs the build into `ekronrealms/` (`bin/`, `lib/ekron-realms/`, `share/ekron-realms/`) and adds the two launch scripts, `port.json`, `README.md` and `gameinfo.xml` from `sys/portmaster/`, plus the licenses. The package uses the firmware's SDL2 and GLES driver and bundles neither. **Ekron Realms** starts the city; **Ekron Realms - Quake 2** starts `base1` with the `pak0.pak` copied to `ports/ekronrealms/baseq2/`. Settings and saves go to `ports/ekronrealms/conf/`. CI: `.github/workflows/handheld-portmaster.yml` (Ubuntu 22.04 on an ARM64 runner) checks the shaders as GLSL ES 3.00, builds, tests and checks the package. The gamepad controls are in [docs/CONTROLS.md](docs/CONTROLS.md#gamepad).
 
-### Linux
+---
 
-#### Standard Build
-
-```bash
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
-cmake --build . -j$(nproc)  # Use all CPU cores
-./realms
-```
-
-#### Install System-Wide
+## Linux
 
 ```bash
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local ..
-cmake --build .
-sudo cmake --install .
-
-# Now you can run from anywhere
-realms
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build
+./build/ekron-realms
 ```
 
-#### Creating Linux Packages
-
-```bash
-# DEB package (Debian/Ubuntu)
-cmake --build .
-cpack -G DEB
-
-# RPM package (Fedora/RHEL)
-cpack -G RPM
-
-# TGZ archive
-cpack -G TGZ
-```
+- `sudo cmake --install build` installs `ekron-realms` (with a `realms` symlink) in `bin/`, the assets in `share/ekron-realms/`, a desktop entry and an icon. With Free Pascal, it also installs `realms-pascal` and `realms-launcher` in `bin/`, and the Pascal libraries and `libekron_sandbox.so` in `lib/ekron-realms/`.
+- `cd build && cpack` makes a `.deb` and a `.tar.gz`. The `.deb` always installs under `/usr`.
+- With the FFmpeg development packages, the intro video plays at startup. Without them CMake says so and the game starts without it.
 
 ---
 
-## Build Types
+## Options and targets
 
-The project supports three build types:
+### CMake options
 
-### Release (Recommended for end users)
+| Option | Default | |
+| :--- | :--- | :--- |
+| `CMAKE_BUILD_TYPE` | none | `Release` is what CI and the packages use; `Debug` for debugging. Only the C++ code follows it: the Pascal libraries are always built with `-O2` (and stripped, except on macOS). |
+| `ENABLE_DESKTOP_SANDBOX` | `ON` | the desktop client (needs SDL2) |
+| `ENABLE_PASCAL_CORE` | `ON` | `librealms_core`, when `fpc` is found |
+| `ENABLE_GAME_MODULE` | `ON` | `librealms_game`, the Quake 2 game module, when `fpc` is found |
+| `ENABLE_FPC_CLIENT` | `ON` | `realms-pascal`, `libekron_sandbox` and `realms-launcher`, when `fpc` is found |
+| `EKRON_INTRO_VIDEO` | `ON` | play `intro.mp4` at startup |
+| `EKRON_REQUIRE_INTRO_VIDEO` | `OFF` | fail instead of building without the intro (CI turns it on) |
+| `EKRON_GLES` | `OFF` | try OpenGL ES 3.0 before OpenGL 3.3 Core (handhelds) |
+| `ENABLE_KCC` | `OFF` | build [KCC](#kcc-kayte-c-compiler) |
+| `ENABLE_EXTERNAL_TOOLS` | `OFF` | also fetch KayteIDE |
+| `FPC_EXECUTABLE` | found on `PATH` | the Free Pascal compiler to use |
+| `SDL2_DIR` | | SDL2's CMake folder, when CMake doesn't find SDL2 by itself (Windows) |
 
-```bash
-cmake -DCMAKE_BUILD_TYPE=Release ..
-```
+### Targets
 
-- Maximum optimization (`-O3`)
-- Stripped symbols
-- Smallest binary size
-- Best performance
+`cmake --build build` builds everything, tests included. To build one thing, add `--target <name>`:
 
-### Debug (Recommended for developers)
+| Target | Builds |
+| :--- | :--- |
+| `ekron-realms` | the desktop client (`EkronRealms.app` on macOS) |
+| `realms_pascal_core` | `librealms_core` |
+| `realms_game_module` | `librealms_game` |
+| `realms_pascal_client` | `realms-pascal` and `libekron_sandbox` |
+| `realms_launcher_fpc` | `realms-launcher` |
+| `kcc` | KCC, with `-DENABLE_KCC=ON` |
+| `clean` | removes what was built; `rm -rf build` starts over |
 
-```bash
-cmake -DCMAKE_BUILD_TYPE=Debug ..
-```
-
-- Debug symbols (`-g`)
-- Runtime checks (range, overflow, I/O)
-- Heap trace enabled
-- Assertions enabled
-- Easier debugging with gdb/lldb
-
-### Default (No optimization flags specified)
-
-```bash
-cmake ..
-```
-
-- Basic optimization (`-O2`)
-- Debug info included
-- Balanced build
+The `Makefile` wraps the same build: `make`, `make test`, `make run`, `make pascal`, `make game`, `make package`, `make install`, `make distclean`. `make help` lists its variables (`BUILD_DIR`, `BUILD_TYPE`, `CMAKE_FLAGS`, `LAZBUILD`, `PREFIX`...).
 
 ---
 
-## Build Targets
+## Free Pascal programs and tools
 
-The project provides several build targets:
-
-### Main Targets
-
-| Target | Description |
-|--------|-------------|
-| `realms` | Main application (Release mode) |
-| `realms_debug` | Debug version with runtime checks |
-| `realms_verbose` | Verbose build output (Lazarus only) |
-
-### Build Specific Target
-
-```bash
-# Build only the main release version
-cmake --build . --target realms
-
-# Build only the debug version
-cmake --build . --target realms_debug
-
-# Build all targets
-cmake --build .
-```
-
-### Optional Targets
-
-| Target | Description |
-|--------|-------------|
-| `console_app` | Example console application (if src/main.pas exists) |
-| `multi_unit_app` | Example multi-unit app (if src/program.pas exists) |
-
-### Utility Targets
-
-```bash
-# Clean build artifacts
-cmake --build . --target clean
-
-# Deep clean (removes all Pascal temp files)
-cmake --build . --target distclean
-```
-
----
-
-## Advanced Configuration
-
-### Specifying Lazarus Location
-
-If CMake can't find Lazarus automatically:
-
-```bash
-cmake -DLAZARUS_ROOT_DIR=/path/to/lazarus ..
-```
-
-### Specifying FPC Location
-
-If CMake can't find FPC automatically:
-
-```bash
-cmake -DFPC_EXECUTABLE=/path/to/fpc ..
-```
-
-### Free Pascal Client (`realms-pascal`)
+### Free Pascal client (`realms-pascal`)
 
 `Projects/realms.lpr` builds `realms-pascal`, a Free Pascal program with the Pascal Realms core (`realms/pascal`) compiled in. It runs the C++ desktop sandbox, built a second time as a shared library (`libekron_sandbox.so` / `.dylib`, entry point `ekron_sandbox_run()` in `sys/desktop/ekron_sandbox.h`). Window, input, OpenGL and audio therefore use SDL2 from C++. The sandbox gets the core's `realms_pascal_get_api` table directly, origin `linked`, instead of loading `librealms_core`. CMake builds it with `-DENABLE_FPC_CLIENT=ON` when `fpc` is found (target `realms_pascal_client`):
 
@@ -413,48 +321,6 @@ build/kcc/bin/kcc --version
 ```
 
 `KCC_REPO`, `KCC_GIT_TAG` (default `main`) and `KCC_SOURCE_DIR` override the source. The `clean-kcc` target deletes the checkout and the build.
-
-### Custom Install Prefix
-
-```bash
-# Install to custom directory
-cmake -DCMAKE_INSTALL_PREFIX=/opt/realms ..
-cmake --build .
-cmake --install .
-```
-
-### Verbose Build Output
-
-```bash
-# See actual compiler commands
-cmake --build . --verbose
-
-# Or with make
-make VERBOSE=1
-```
-
-### Parallel Building
-
-```bash
-# Linux/macOS - use all CPU cores
-cmake --build . -j$(nproc)
-
-# Windows - use 8 cores
-cmake --build . -j 8
-```
-
-### Cross-Compilation
-
-The build system automatically detects the target platform, but you can manually specify:
-
-```bash
-# For Windows target (from Linux with cross-compiler)
-cmake -DCMAKE_SYSTEM_NAME=Windows ..
-
-# For specific architectures
-cmake -DFPC_TARGET_CPU=x86_64 ..
-cmake -DFPC_TARGET_CPU=aarch64 ..
-```
 
 ---
 
@@ -518,62 +384,35 @@ python3 tools/build_sample_map.py                            # rebuilds assets m
 
 ---
 
-## Testing
-
-The project includes CTest support:
+## Tests
 
 ```bash
-# Run all tests
-ctest
+ctest --test-dir build --output-on-failure          # everything
+ctest --test-dir build -R game --output-on-failure  # only the tests whose names match
+ctest --test-dir build -j8                          # in parallel
+```
 
-# Run tests with verbose output
-ctest --output-on-failure
+Tests that need the Pascal core or the game module are only added when Free Pascal is found. CI also runs these checks:
 
-# Run specific test
-ctest -R test_realms_version
-
-# Run tests in parallel
-ctest -j$(nproc)
+```bash
+python3 tools/validate_i18n.py              # translations
+python3 tools/validate_ios_shaders.py       # Metal shaders
+python3 tools/validate_android_shaders.py   # needs glslangValidator (glslang-tools)
+python3 tools/validate_desktop_shaders.py   # needs glslangValidator (glslang-tools)
+python3 -m unittest discover -s tests/network
 ```
 
 ---
 
-## Packaging
+## Packages and releases
 
-Create distribution packages:
+`cpack` in the build directory makes the packages for the OS it runs on:
 
-```bash
-# Configure and build first
-cmake -DCMAKE_BUILD_TYPE=Release ..
-cmake --build .
-
-# Create package
-cpack
-
-# Or specify generator
-cpack -G ZIP        # ZIP archive (the default on Windows: portable folder)
-cpack -G DragNDrop  # macOS DMG
-cpack -G DEB        # Debian package
-cpack -G RPM        # RPM package
-```
-
-### Package Components
-
-You can install specific components:
-
-```bash
-# Install only the application
-cmake --install . --component applications
-
-# Install with debug binaries
-cmake --install . --component debug
-
-# Install development files
-cmake --install . --component development
-
-# Install documentation
-cmake --install . --component documentation
-```
+| OS | Packages |
+| :--- | :--- |
+| Linux | `.deb` and `.tar.gz` |
+| macOS | `.dmg` and `.tar.gz` (without SDL2, see [macOS](#macos)) |
+| Windows | `ekron-realms-<version>-windows-x64.zip` or `-windows-arm64.zip` |
 
 ### Releases
 
@@ -596,159 +435,71 @@ A release that already exists keeps its notes and gets the files (re-running rep
 
 ## Troubleshooting
 
-### CMake Can't Find FPC
+### Free Pascal isn't found
 
-**Problem**: `Could not find FPC`
+CMake prints `Free Pascal Compiler (fpc) not found; Realms will use its C++ reference core.` and builds the C++ client only. Install `fpc`, or point CMake at it:
 
-**Solution**:
 ```bash
-# Find your FPC installation
-which fpc          # Linux/macOS
-where fpc          # Windows
-
-# Specify it explicitly
-cmake -DFPC_EXECUTABLE=/usr/local/bin/fpc ..
+cmake -S . -B build -DFPC_EXECUTABLE=/path/to/fpc
+fpc -iV    # the version, 3.2 or newer
 ```
 
-### CMake Can't Find Lazarus
+### SDL2 isn't found
 
-**Problem**: `Could not find Lazarus IDE`
+CMake stops with `SDL2 development headers/libraries not found`. Install SDL2's development package (`libsdl2-dev`, `brew install sdl2`), or on Windows pass `-DSDL2_DIR=<SDL2>/cmake`.
 
-**Solution**:
+### Maps open but nothing happens in them
+
+No doors, items or monsters means the Quake 2 game module wasn't loaded. `--engine-info` should print a `Game:` line ending in `(Quake 2 game API 3)`. If it doesn't, build it (`cmake --build build --target realms_game_module`, which needs Free Pascal), or point to it with `REALMS_GAME_LIBRARY=/path/to/librealms_game.so`. Check that `sv_game` isn't `0`.
+
+### macOS says the app is damaged or can't be opened
+
+The release app isn't notarised. Right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine EkronRealms.app`.
+
+### Wrong architecture on macOS
+
+Free Pascal and Homebrew have to target the same architecture as the Mac:
+
 ```bash
-# Lazarus is optional - the project will build with FPC alone
-# But if you want to use Lazarus:
-cmake -DLAZARUS_ROOT_DIR=/path/to/lazarus ..
-
-# Common Lazarus locations:
-# macOS: /Applications/Lazarus.app/Contents/MacOS
-# Windows: C:/lazarus
-# Linux: /usr/lib/lazarus or /usr/share/lazarus
+uname -m   # arm64 or x86_64
+fpc -iTP   # the processor Free Pascal targets: aarch64 or x86_64
+fpc -iTO   # the OS it targets: darwin
 ```
 
-### Build Fails with "File not found"
+If they don't match, install Free Pascal (and Homebrew) for the Mac's architecture.
 
-**Problem**: Missing project files
+### `lazbuild` isn't found
 
-**Solution**: Ensure you have the correct project structure:
-```
-Realms/
-├── CMakeLists.txt
-├── cmake/
-│   ├── FindFPC.cmake
-│   └── FindLazarus.cmake
-└── Projects/
-    ├── realms.lpi  # Lazarus project
-    └── realms.lpr  # Free Pascal client (realms-pascal)
-```
+Lazarus is only needed for `make lazarus` and the `.lpi` projects. Add it to `PATH`, or pass it to make:
 
-### Compilation Errors
-
-**Problem**: FPC compilation fails
-
-**Solution**:
 ```bash
-# Check FPC version (needs 3.2.0+)
-fpc -iV
-
-# Try verbose build to see actual error
-cmake --build . --verbose
-
-# Try building with FPC directly to see the actual error (realms-pascal;
-# needs libekron_sandbox from the CMake build in ../build)
-cd Projects
-fpc -Mobjfpc -Sh -Fu../realms/pascal -Fi../realms/pascal -Fl../build realms.lpr
+make lazarus LAZBUILD=/path/to/lazbuild
 ```
 
-### Wrong Architecture on macOS
+### Building `realms-pascal` with fpc directly
 
-**Problem**: Building for wrong architecture (Intel vs ARM)
+To see Free Pascal's own errors, build `libekron_sandbox` first, then the program, from the repository root:
 
-**Solution**:
 ```bash
-# Check what FPC is targeting
-fpc -iTP  # Shows target processor
-fpc -iTO  # Shows target OS
-
-# If wrong, you may need to reinstall FPC for your architecture
-arch      # Shows your current architecture
-uname -m  # Shows machine hardware name
-```
-
-### Windows: "lazbuild not found"
-
-**Problem**: Lazarus not in PATH
-
-**Solution**:
-```cmd
-REM Add Lazarus to PATH temporarily
-set PATH=%PATH%;C:\lazarus
-
-REM Or install it in PATH permanently via System Settings
-REM Or specify in CMake:
-cmake -DLAZBUILD_EXECUTABLE=C:/lazarus/lazbuild.exe ..
-```
-
-### Linux: Permission Denied
-
-**Problem**: Can't execute built binary
-
-**Solution**:
-```bash
-# Make it executable
-chmod +x realms
-
-# Or run with explicit path
-./realms
+Projects/build_sandbox.sh
+fpc @realms-fpc.cfg Projects/realms.lpr
 ```
 
 ---
 
-## Project Structure
-
-Understanding the project layout:
+## Layout
 
 ```
-Realms/
-├── CMakeLists.txt              # Main CMake configuration
-├── BUILD.md                    # This file
-├── README.md                   # Project readme
-├── LICENSE                     # License file
-├── cmake/
-│   ├── FindFPC.cmake          # FPC detection module
-│   └── FindLazarus.cmake      # Lazarus detection module
-├── Projects/                   # Main project files (note: capital P)
-│   ├── realms.lpi             # Lazarus project
-│   ├── realms.lpr             # Free Pascal client (realms-pascal)
-│   └── *.pas                  # Additional units
-├── src/                       # Optional additional sources
-├── units/                     # Optional unit directories
-└── build/                     # Build directory (created by you)
+CMakeLists.txt, Makefile    the build
+cmake/                      Find modules (FPC, SDL2, Lazarus, KCC, KayteIDE)
+realms/                     Realms engine: C ABI, C++ side, Pascal core
+game/                       Quake 2 game module (Free Pascal)
+sys/desktop/                desktop client (macOS, Windows, Linux, handhelds)
+sys/android/, sys/ios/      mobile clients; sys/android/app/src/main/assets holds the shared assets
+sys/portmaster/             PortMaster port files
+Projects/                   Free Pascal programs and Lazarus projects
+server/                     presence relay (Python)
+tests/, tools/, docs/
 ```
 
----
-
-## Getting Help
-
-If you encounter issues:
-
-1. Check this BUILD.md file
-2. Check the CMake output for warnings/errors
-3. Try building with verbose output: `cmake --build . --verbose`
-4. Check FPC/Lazarus versions: `fpc -iV` and check Lazarus About dialog
-5. Open an issue on the project repository with:
-   - Your OS and version
-   - CMake version (`cmake --version`)
-   - FPC version (`fpc -iV`)
-   - Lazarus version (if using)
-   - Full error message
-   - CMake configuration output
-
----
-
-## Additional Resources
-
-- [CMake Documentation](https://cmake.org/documentation/)
-- [Free Pascal Documentation](https://www.freepascal.org/docs.html)
-- [Lazarus Documentation](https://wiki.lazarus.freepascal.org/)
-- [FPC Compiler Options](https://www.freepascal.org/docs-html/user/user.html)
+When something doesn't build, open an issue with your OS, `cmake --version`, `fpc -iV` (if you use Free Pascal) and the full CMake output.
