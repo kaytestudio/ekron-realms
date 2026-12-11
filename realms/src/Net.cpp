@@ -109,6 +109,15 @@ bool NetAddress::parse(const std::string &text, NetAddress &out, uint16_t defaul
             std::string::npos)
             return fail("bad address " + host);
         if (!winsockReady()) return fail("no network");
+#if defined(EKRON_WINDOWS_98)
+        // getaddrinfo is Windows XP's; Winsock 2 on 98 has gethostbyname.
+        const hostent *h = gethostbyname(host.c_str());
+        if (!h || h->h_addrtype != AF_INET || h->h_length != 4 || !h->h_addr_list || !h->h_addr_list[0])
+            return fail("unknown host " + host);
+        in_addr a;
+        std::memcpy(&a, h->h_addr_list[0], sizeof a);
+        ip = ntohl(a.s_addr);
+#else
         addrinfo hints;
         std::memset(&hints, 0, sizeof hints);
         hints.ai_family = AF_INET;
@@ -123,6 +132,7 @@ bool NetAddress::parse(const std::string &text, NetAddress &out, uint16_t defaul
             }
         freeaddrinfo(res);
         if (!found) return fail("unknown host " + host);
+#endif
     }
     out.ip = ip;
     out.port = port;

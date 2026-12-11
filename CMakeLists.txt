@@ -49,6 +49,11 @@ if(EKRON_WINDOWS_98)
     if(EKRON_WINDOWS_XP)
         message(FATAL_ERROR "EKRON_WINDOWS_98 and EKRON_WINDOWS_XP exclude each other")
     endif()
+    add_compile_definitions(EKRON_WINDOWS_98=1)
+    # std::mutex/std::thread (libstdc++ has none without gthreads) and
+    # std::filesystem (left out of the 9x libstdc++) on what 98 has; the
+    # folder goes in front of the compiler's own headers (sys/win98/compat).
+    include_directories(BEFORE SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/sys/win98/compat")
     # Windows 98 loads PE files marked up to 4.10; MinGW.org's default is 4.0.
     add_link_options(
         LINKER:--major-os-version,4 LINKER:--minor-os-version,0

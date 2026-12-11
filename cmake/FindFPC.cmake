@@ -62,8 +62,10 @@ if(FPC_EXECUTABLE)
     # 32-bit x86: SSE2 for Single and Double, like the C++ side (-mfpmath=sse)
     # and like x86_64. With the x87 default, intermediate results keep 80-bit
     # precision and traces and plane math come out slightly differently.
+    # Not for Windows 98: SSE2 came with the Pentium 4, after most computers
+    # that ran 98, so that build keeps x87 on both sides.
     set(FPC_CPU_FLAGS "")
-    if(FPC_TARGET_CPU STREQUAL "i386")
+    if(FPC_TARGET_CPU STREQUAL "i386" AND NOT EKRON_WINDOWS_98)
         set(FPC_CPU_FLAGS -CfSSE2)
     endif()
 

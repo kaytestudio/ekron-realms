@@ -726,7 +726,8 @@ jobs:
             tail -n 40 /tmp/build.log | cut -c1-400 | paste -d '|' - - - - - - - - | while IFS= read -r g; do echo "::error::[windows-98 tail] $g"; done
           fi
           if [ -f output/windows98-report.txt ]; then
-            sed -n '1,4p;/^Targets that failed/p' output/windows98-report.txt | paste -sd '|' - | sed 's/^/::notice::[windows-98 report] /'
+            sed -n '1,4p;/^Targets that failed/p;/^ctest:/p;/tests passed/p' output/windows98-report.txt | paste -sd '|' - | sed 's/^/::notice::[windows-98 report] /'
+            grep -E '\*\*\*|\(Failed\)|Not Run' output/windows98-report.txt | head -n 24 | paste -d '|' - - - | while IFS= read -r g; do echo "::notice::[windows-98 tests] $g"; done
             grep -E 'error:' output/windows98-report.txt | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::notice::[windows-98 report] $g"; done
           fi
           exit "$rc"

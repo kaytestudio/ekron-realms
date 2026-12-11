@@ -1800,7 +1800,7 @@ int main(int argc, char **argv) {
 #endif
     } else if (!gameLibrary.empty()) {
 #if defined(_WIN32)
-        _putenv_s("REALMS_GAME_LIBRARY", gameLibrary.c_str());
+        _putenv(("REALMS_GAME_LIBRARY=" + gameLibrary).c_str()); // msvcrt copies it; no _putenv_s before XP
 #else
         setenv("REALMS_GAME_LIBRARY", gameLibrary.c_str(), 1);
 #endif

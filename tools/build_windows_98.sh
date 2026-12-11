@@ -61,6 +61,11 @@ gap="$out/windows98-report.txt"
     echo
     echo "Targets that failed: $(grep -c '^FAILED:' "$build/build.log")"
     echo
+    echo "Tests under Wine (what was built):"
+    (cd "$build/game" && ctest -j"$jobs" --timeout 300 > "$build/ctest.log" 2>&1)
+    echo "ctest: exit $?"
+    grep -E 'tests passed|\*\*\*|Failed|Not Run' "$build/ctest.log" | head -n 40
+    echo
     echo "Imports of what was built:"
     built=$(find "$build/game" -maxdepth 1 \( -name '*.exe' -o -name '*.dll' \) | sort)
     if [ -n "$built" ]; then
