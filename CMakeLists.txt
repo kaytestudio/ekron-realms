@@ -17,6 +17,37 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+# 32-bit Windows (i686 MinGW-w64, cmake/toolchains/i686-w64-mingw32.cmake):
+# binaries that load on Windows XP SP3, Vista and later. Windows headers only
+# declare what XP has, so a newer API is a compile error (code that wants one
+# has to load it at run time), and the PE headers ask for Windows 5.1, as XP
+# refuses programs that ask for 6.0. SSE2 floating point keeps the results
+# the same as the 64-bit builds' (and the tests' tolerances) instead of x87.
+# tools/check_pe_imports.py checks the imports of what is built.
+set(EKRON_WINDOWS_XP_DEFAULT OFF)
+if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(EKRON_WINDOWS_XP_DEFAULT ON)
+endif()
+option(EKRON_WINDOWS_XP "Build 32-bit Windows binaries for Windows XP SP3, Vista and later" ${EKRON_WINDOWS_XP_DEFAULT})
+if(EKRON_WINDOWS_XP)
+    if(NOT MINGW)
+        message(FATAL_ERROR "EKRON_WINDOWS_XP needs a MinGW-w64 toolchain (cmake/toolchains/i686-w64-mingw32.cmake)")
+    endif()
+    add_compile_definitions(_WIN32_WINNT=0x0501 WINVER=0x0501)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+        add_compile_options(-msse2 -mfpmath=sse)
+    endif()
+    add_link_options(
+        LINKER:--major-os-version,5 LINKER:--minor-os-version,1
+        LINKER:--major-subsystem-version,5 LINKER:--minor-subsystem-version,1)
+    message(STATUS "Windows target: XP SP3 and later (_WIN32_WINNT 0x0501)")
+endif()
+if(MINGW AND CMAKE_CROSSCOMPILING)
+    # Cross builds run their tests under Wine from the build tree: link the
+    # GCC, C++ and winpthread runtimes into every program, as the game is.
+    add_link_options(-static)
+endif()
+
 option(ENABLE_DESKTOP_SANDBOX "Build the native C++17 SDL2/OpenGL desktop sandbox client" ON)
 option(ENABLE_FPC_CLIENT "Build the Free Pascal client (realms-pascal + libekron_sandbox) and launcher when fpc is installed" ON)
 option(ENABLE_PASCAL_CORE "Build the Free Pascal Realms core (librealms_core, Quake 2 stack) when fpc is installed" ON)
@@ -863,13 +894,13 @@ endif()
 if(TARGET ekron-realms)
     add_test(
         NAME ekron_desktop_engine_info
-        COMMAND $<TARGET_FILE:ekron-realms> --engine-info --assets "${SHARED_ASSETS_DIR}"
+        COMMAND ekron-realms --engine-info --assets "${SHARED_ASSETS_DIR}"
     )
     if(REALMS_PASCAL_CORE_BUILT)
         # The shipped sandbox must actually run on the Free Pascal core.
         add_test(
             NAME ekron_desktop_headless_smoke_pascal
-            COMMAND $<TARGET_FILE:ekron-realms> --headless-smoke --assets "${SHARED_ASSETS_DIR}"
+            COMMAND ekron-realms --headless-smoke --assets "${SHARED_ASSETS_DIR}"
         )
         set_tests_properties(ekron_desktop_headless_smoke_pascal PROPERTIES
             ENVIRONMENT "REALMS_CORE=pascal"
@@ -880,7 +911,7 @@ if(TARGET ekron-realms)
         # The sandbox finds the game module it ships with (next to it).
         add_test(
             NAME ekron_desktop_game_module
-            COMMAND $<TARGET_FILE:ekron-realms> --engine-info --assets "${SHARED_ASSETS_DIR}"
+            COMMAND ekron-realms --engine-info --assets "${SHARED_ASSETS_DIR}"
         )
         set_tests_properties(ekron_desktop_game_module PROPERTIES
             ENVIRONMENT "REALMS_GAME_LIBRARY="
@@ -889,11 +920,11 @@ if(TARGET ekron-realms)
     endif()
     add_test(
         NAME ekron_desktop_version
-        COMMAND $<TARGET_FILE:ekron-realms> --version
+        COMMAND ekron-realms --version
     )
     add_test(
         NAME ekron_desktop_headless_smoke
-        COMMAND $<TARGET_FILE:ekron-realms> --headless-smoke --assets "${SHARED_ASSETS_DIR}"
+        COMMAND ekron-realms --headless-smoke --assets "${SHARED_ASSETS_DIR}"
     )
 endif()
 
@@ -945,6 +976,8 @@ if(WIN32)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64|AARCH64)$" OR
        CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(ARM64|arm64|aarch64)$" OR CMAKE_GENERATOR_PLATFORM STREQUAL "ARM64")
         set(_ekron_windows_arch "arm64")
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
+        set(_ekron_windows_arch "x86") # 32-bit: Windows XP SP3 and later
     endif()
     set(CPACK_GENERATOR "ZIP")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/")

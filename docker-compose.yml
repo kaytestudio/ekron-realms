@@ -10,3 +10,19 @@ services:
     volumes:
       - ./output:/output
     command: sh -c "cp -r /app/dist/. /output/ && echo '--- Build products ---' && ls -l /output"
+
+  # 32-bit Windows (XP SP3, Vista and later), cross-built with MinGW-w64 and
+  # tested under Wine (tools/docker/windows-x86.Dockerfile). Builds into
+  # ./build-windows-x86 and puts the .zip in ./output:
+  #   docker compose run --rm windows-x86
+  windows-x86:
+    build:
+      context: tools/docker
+      dockerfile: windows-x86.Dockerfile
+    image: ekron-windows-x86
+    # Wine needs x86 Linux; Apple Silicon Macs run this under emulation.
+    platform: linux/amd64
+    volumes:
+      - .:/src
+    working_dir: /src
+    command: tools/build_windows_x86.sh
