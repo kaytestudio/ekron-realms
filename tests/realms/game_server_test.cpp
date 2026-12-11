@@ -847,7 +847,21 @@ void runClientChecks(realms::Engine &engine, const std::string &gameLibrary) {
     }
     // the game refuses a wrong password (not "addip": the module's
     // SVCmd_AddIP_f runs past its filter array while the list is empty)
+    // CheckNeedPass: an empty password is none (needpass 0), as in Quake 2
+    engine.setCvar("password", "");
+    engine.setCvar("spectator_password", "");
+    server.advance(0.1);
+    CHECK(engine.cvarString("needpass") == "0");
     engine.setCvar("password", "secret");
+    server.advance(0.1);
+    CHECK(engine.cvarString("needpass") == "1");
+    engine.setCvar("spectator_password", "pw");
+    server.advance(0.1);
+    CHECK(engine.cvarString("needpass") == "3");
+    engine.setCvar("spectator_password", "none");
+    server.advance(0.1);
+    CHECK(engine.cvarString("needpass") == "1");
+    engine.setCvar("spectator_password", "");
     CHECK(server.connectClient("Third", 90, 0, error) == -1);
     CHECK(error.find("Password required or incorrect.") != std::string::npos);
     CHECK(server.clientCount() == 2 && !server.clientActive(2));
@@ -857,8 +871,18 @@ void runClientChecks(realms::Engine &engine, const std::string &gameLibrary) {
     CHECK(std::string(server.userinfo(2)).find("\\password\\secret\\") != std::string::npos);
     server.disconnectClient(2);
     engine.setCvar("password", "");
-    // without a password, one sent anyway is fine (the game gets "none")
+    // without a password (empty, or "none"), one sent anyway is fine
     CHECK(server.connectClient("Third", 90, 0, error, "loopback", skin, gender, "0", "anything") == 2);
+    server.disconnectClient(2);
+    engine.setCvar("password", "none");
+    CHECK(server.connectClient("Third", 90, 0, error, "loopback", skin, gender, "0", "anything") == 2);
+    server.disconnectClient(2);
+    engine.setCvar("password", "");
+    // no spectator key (an empty spectator) is a player, not a spectator
+    CHECK(server.connectClient("Third", 90, 0, error, "loopback", skin, gender, "") == 2);
+    CHECK(std::string(server.userinfo(2)).find("\\spectator\\") == std::string::npos);
+    CHECK(server.player(2) && (server.player(2)->svflags & Q2_SVF_NOCLIENT) == 0);
+    CHECK(drawsEntity(server.renderEntitiesFor(0), 3));
     server.disconnectClient(2);
     // a spectator: no body, not drawn; with spectator 0 it joins the game
     {

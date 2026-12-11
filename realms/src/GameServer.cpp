@@ -1792,21 +1792,6 @@ int GameServer::findIndex(const char *name, int start, int max, bool create) {
 
 // ------------------------------------------------------------ cvars
 
-namespace {
-
-// The game's copy of a cvar's value. ClientConnect and spectator_respawn
-// test `*password->string && strcmp(password->string, "none") && ...` in
-// Quake 2; the Pascal port tests the string pointer instead of its first
-// character, so an empty password would refuse everyone who sends a
-// password or a spectator value. Empty is given to the game as "none",
-// Quake 2's other way of saying "no password".
-std::string gameCvarValue(const std::string &name, std::string value) {
-    if (value.empty() && (name == "password" || name == "spectator_password")) return "none";
-    return value;
-}
-
-} // namespace
-
 q2cvar_t *GameServer::cvarGet(const char *name, const char *value, int flags) {
     if (!name || !engine_) return nullptr;
     // CVAR_LATCH stays with the game's copy (see syncCvars): the engine's
@@ -1821,7 +1806,7 @@ q2cvar_t *GameServer::cvarGet(const char *name, const char *value, int flags) {
     engine_->registerCvar(name, value ? value : "", engineFlags);
     auto m = std::make_unique<CvarMirror>();
     m->name = name;
-    m->value = gameCvarValue(m->name, engine_->cvarString(name, value ? value : ""));
+    m->value = engine_->cvarString(name, value ? value : "");
     m->cv.name = m->name.data();
     m->cv.string = m->value.data();
     m->cv.latched_string = nullptr;
@@ -1849,7 +1834,7 @@ void GameServer::syncCvars(const char *alsoLatched) {
         // Cvar_GetLatchedVars: a latched cvar (deathmatch, coop, maxclients,
         // skill...) keeps its value until the next game
         if ((m->cv.flags & REALMS_CVAR_LATCH) && !(alsoLatched && m->name == alsoLatched)) continue;
-        std::string now = gameCvarValue(m->name, engine_->cvarString(m->name, m->value));
+        std::string now = engine_->cvarString(m->name, m->value);
         if (now != m->value) {
             m->value = std::move(now);
             m->cv.string = m->value.data();
