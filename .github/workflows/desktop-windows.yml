@@ -717,7 +717,7 @@ jobs:
 
       - name: Build and run the probe, report on the game
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           docker run --rm -v "$PWD:/src" ekron-windows-98 tools/build_windows_98.sh 2>&1 | tee /tmp/build.log
           rc=${PIPESTATUS[0]}
           grep -E 'missing on Windows|FAIL|error:|Error' /tmp/build.log | grep -v '^Compile errors' | head -n 40 |
