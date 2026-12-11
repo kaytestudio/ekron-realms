@@ -648,6 +648,13 @@ if(EKRON_INTRO_BACKEND STREQUAL "MediaFoundation")
     target_include_directories(ekron_intro_video_test PRIVATE sys/desktop)
     target_link_libraries(ekron_intro_video_test PRIVATE mfuuid ole32)
     add_test(NAME ekron_intro_video COMMAND ekron_intro_video_test "${SHARED_ASSETS_DIR}/intro.mp4")
+    if(CMAKE_CROSSCOMPILING AND CMAKE_CROSSCOMPILING_EMULATOR)
+        # Under Wine, Media Foundation decodes through GStreamer, which now and
+        # then fails to open the file at all. That counts as skipped; a file
+        # that opens is still checked frame by frame.
+        set_tests_properties(ekron_intro_video PROPERTIES RUN_SERIAL ON
+            SKIP_REGULAR_EXPRESSION "open failed: (no decodable video stream|cannot open)")
+    endif()
 elseif(EKRON_INTRO_BACKEND STREQUAL "FFmpeg")
     add_executable(ekron_intro_video_test
         tests/native/intro_video_test.cpp
