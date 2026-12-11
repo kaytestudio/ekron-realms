@@ -42,7 +42,9 @@ ln -sfn "$TARGET" "$PREFIX/mingw"
 
 # 2. the runtime and API headers (configure only has to compile, so the
 # build machine's gcc does for now)
-(cd "$WSL_SRC" && autoconf && (cd mingwrt && autoconf) && (cd w32api && autoconf))
+# (as MinGW.org's source tarballs do: each part gets the top aclocal.m4)
+(cd "$WSL_SRC" && autoconf &&
+    for d in mingwrt w32api; do cp aclocal.m4 "$d/" && (cd "$d" && autoconf -I ..); done)
 mkdir build-wsl-headers && cd build-wsl-headers
 "$WSL_SRC/configure" --host=$TARGET --build="$(gcc -dumpmachine)" --prefix="$PREFIX/$TARGET" CC=gcc
 make install-headers
