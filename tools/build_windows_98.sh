@@ -95,7 +95,7 @@ set +e
         for t in $failed; do
             echo "--- $t"
             out=$( (cd "$game" && ctest -R "^$t\$" --output-on-failure --timeout 120 2>&1) )
-            { echo "$out" | grep -E 'FAIL|[Aa]ssert|rror|err:|terminate|xception|[0-9]+ checks' | head -n 12
+            { echo "$out" | grep -E 'FAIL|[Aa]ssert|rror|err:|terminate|xception|[0-9]+ checks|timedemo:|steady_clock step' | head -n 12
               echo "$out" | grep -vE '^\s*$|^(Test project|  *Start |Total Test time|The following tests|Errors while|[0-9]+% tests passed)|\(Failed\)$' | tail -n 3
             } | awk '!seen[$0]++'
         done
