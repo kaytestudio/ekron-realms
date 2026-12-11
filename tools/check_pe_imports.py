@@ -305,10 +305,19 @@ def main():
     ap.add_argument("--spec-dir", default=os.path.join(os.path.expanduser("~"), ".cache", "ekron-reactos-specs"))
     ap.add_argument("--allow-dll", action="append", default=[],
                     help="a DLL that ships next to the program (checked as a file of its own)")
+    ap.add_argument("--allow-import", action="append", default=[], metavar="DLL:FUNCTION",
+                    help="an import the target Windows has as a stub only, which the program "
+                         "doesn't call there (for example a W function it only calls on NT)")
     args = ap.parse_args()
     target = WINDOWS[args.windows]
 
     shipped = {os.path.basename(f).lower() for f in args.files} | {d.lower() for d in args.allow_dll}
+    allowed = set()
+    for spec in args.allow_import:
+        dll, _, func = spec.partition(":")
+        if not func:
+            ap.error("--allow-import wants DLL:FUNCTION, not %r" % spec)
+        allowed.add((dll.lower(), func))
     files = [(f, PE(f)) for f in args.files]
     dlls = {name.lower() for _, pe in files for name, _ in pe.imports()}
     win98 = target < 0x500
@@ -347,7 +356,7 @@ def main():
                 if kind == "#":
                     if f not in ordinals:
                         problems.append("%s: ordinal %d" % (dll, f))
-                elif f not in names:
+                elif f not in names and (key, f) not in allowed:
                     problems.append("%s: %s" % (dll, f))
         delayed = pe.delay_imports()
         print("%s: %s, %d imports from %d DLLs%s" % (

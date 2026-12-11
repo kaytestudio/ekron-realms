@@ -31,7 +31,10 @@ mkdir -p "$build" "$out"
 # 1. the probe
 "$cxx" -std=c++17 -O2 -Wall -Wextra -D_WIN32_WINDOWS=0x0410 -DWINVER=0x0410 \
     -static-libgcc -static-libstdc++ "$src/tools/win98/probe.cpp" -o "$build/probe98.exe"
-check "$build/probe98.exe" "$sdl/bin/SDL.dll"
+check "$build/probe98.exe"
+# SDL 1.2 opens files with CreateFileW and translates keys with ToUnicode
+# only on NT; Windows 98 has both as stubs, so SDL.dll loads.
+check --allow-import kernel32.dll:CreateFileW --allow-import user32.dll:ToUnicode "$sdl/bin/SDL.dll"
 wine "$build/probe98.exe" | tee "$build/probe98.log"
 grep -q 'probe ok' "$build/probe98.log"
 
