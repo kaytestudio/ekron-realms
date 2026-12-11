@@ -29,7 +29,7 @@ RUN dpkg --add-architecture i386 && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates curl xz-utils make cmake ninja-build python3 zip unzip \
-        gcc g++ autoconf automake libgmp-dev libmpfr-dev libmpc-dev texinfo bison flex \
+        gcc g++ gawk autoconf automake libgmp-dev libmpfr-dev libmpc-dev texinfo bison flex \
         fpc binutils-mingw-w64-i686 \
         wine wine32:i386 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*

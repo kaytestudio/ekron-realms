@@ -9,7 +9,7 @@
 #   with it), installed to $PREFIX (/opt/mingw98).
 #
 # Needs: curl, make, gcc, g++, autoconf, libgmp-dev, libmpfr-dev, libmpc-dev,
-# texinfo, bison, flex, xz-utils.
+# texinfo, bison, flex, xz-utils and gawk (mingwrt's Makefile uses gensub).
 set -eu
 
 PREFIX=${PREFIX:-/opt/mingw98}
@@ -50,6 +50,21 @@ mkdir build-wsl-headers && cd build-wsl-headers
 make install-headers
 cd "$WORK"
 
+# _mingw.h includes <features.h>, which MinGW.org's installer (mingw-get,
+# var/features.lua) writes; this is its default.
+cat > "$PREFIX/$TARGET/include/features.h" <<'FEATURES'
+/* features.h: MinGW.org runtime features (the default of mingw-get's
+ * var/features.lua in MinGW.org WSL). */
+#ifndef __MINGW_FEATURES__
+#pragma GCC system_header
+#define __MINGW_FEATURES__    (__MINGW_FEATURES_BEGIN__)        \
+ __MINGW_FEATURE_IGNORE__     (__MINGW_ANSI_STDIO__)            \
+ __MINGW_FEATURE_IGNORE__     (__MINGW_LC_MESSAGES__)           \
+ __MINGW_FEATURE_IGNORE__     (__MINGW_LC_ENVVARS__)            \
+ __MINGW_FEATURES_END__
+#endif
+FEATURES
+
 # 3. the C and C++ compilers
 mkdir build-gcc && cd build-gcc
 "../gcc-${GCC_VERSION}/configure" --target=$TARGET --prefix="$PREFIX" --with-sysroot="$PREFIX" \
@@ -62,16 +77,20 @@ cd "$WORK"
 
 # The objects don't depend on the generated headers, so a parallel make can
 # compile them first: generate those before.
+# The top Makefile also hides a failure in mingwrt when w32api builds, so
+# build and install each part on its own.
 wsl_generated_headers() {
     for d in mingwrt w32api; do make -C "$d" _mingw.h w32api.h; done
+}
+wsl_build() {
+    for d in mingwrt w32api; do make -C "$d" -j"$JOBS" && make -C "$d" install; done
 }
 
 # 4. mingwrt and w32api, built with that compiler
 mkdir build-wsl && cd build-wsl
 "$WSL_SRC/configure" --host=$TARGET --build="$(gcc -dumpmachine)" --prefix="$PREFIX/$TARGET"
 wsl_generated_headers
-make -j"$JOBS"
-make install
+wsl_build
 cd "$WORK"
 
 # 5. libgcc and libstdc++
@@ -85,8 +104,7 @@ cd "$WORK"
 rm -rf build-wsl && mkdir build-wsl && cd build-wsl
 "$WSL_SRC/configure" --host=$TARGET --build="$(gcc -dumpmachine)" --prefix="$PREFIX/$TARGET"
 wsl_generated_headers
-make -j"$JOBS"
-make install
+wsl_build
 cd /
 
 rm -rf "$WORK"

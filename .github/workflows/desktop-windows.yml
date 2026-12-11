@@ -709,7 +709,7 @@ jobs:
         run: |
           docker run --rm --platform linux/amd64 -v "$PWD/tools/docker:/d" ubuntu:24.04 sh -c '
             apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-              ca-certificates curl xz-utils make gcc g++ autoconf automake libgmp-dev libmpfr-dev libmpc-dev texinfo bison flex > /dev/null &&
+              ca-certificates curl xz-utils make gcc g++ gawk autoconf automake libgmp-dev libmpfr-dev libmpc-dev texinfo bison flex > /dev/null &&
               sh /d/build_mingw98.sh && PATH=/opt/mingw98/bin:$PATH sh /d/build_sdl12.sh' > /tmp/tc.log 2>&1 && exit 0
           grep -nE 'Error|error:|make.*\*\*\*|configure: error' /tmp/tc.log | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::error::[mingw98] $g"; done
           tail -n 30 /tmp/tc.log | paste -d '|' - - - - - - | while IFS= read -r g; do echo "::error::[mingw98 tail] $g"; done
