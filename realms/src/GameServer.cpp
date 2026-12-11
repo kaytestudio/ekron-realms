@@ -843,6 +843,8 @@ bool GameServer::start(Engine &engine, const GameServerConfig &config, std::stri
     local.hand = clampHand(config.hand);
     local.skin = config.skin;
     local.gender = config.gender;
+    local.spectator = config.spectator;
+    local.password = config.password;
     if (!beginClient(0, error)) {
         if (ge_ && error.rfind("the game rejected", 0) == 0) stop();
         return false;
@@ -922,7 +924,8 @@ bool GameServer::beginClient(int client, std::string &error) {
 }
 
 int GameServer::connectClient(const std::string &name, float fov, int hand, std::string &error, const std::string &ip,
-                              const std::string &skin, const std::string &gender) {
+                              const std::string &skin, const std::string &gender, const std::string &spectator,
+                              const std::string &password) {
     if (!running_) {
         error = "no game is running";
         return -1;
@@ -940,6 +943,8 @@ int GameServer::connectClient(const std::string &name, float fov, int hand, std:
     c.hand = clampHand(hand);
     c.skin = skin;
     c.gender = gender;
+    c.spectator = spectator;
+    c.password = password;
     c.ip = ip.empty() ? std::string("loopback") : ip;
     if (!beginClient(slot, error)) {
         if (slot < maxClients()) clients_[size_t(slot)].active = false;
@@ -1188,10 +1193,12 @@ void GameServer::buildUserinfo(Client &c) {
     // An empty skin or gender is left out, as Info_SetValueForKey does: the
     // game then draws "male" and its obituaries say "itself".
     const std::string skin = clean(c.skin, "").substr(0, 63), gender = clean(c.gender, "").substr(0, 15);
+    const std::string spectator = clean(c.spectator, "").substr(0, 63), password = clean(c.password, "").substr(0, 63);
     std::snprintf(c.userinfo, sizeof(c.userinfo),
-                  "\\name\\%s%s%s\\hand\\%d\\fov\\%g\\rate\\25000\\msg\\1%s%s\\spectator\\0\\ip\\%s", name.c_str(),
+                  "\\name\\%s%s%s\\hand\\%d\\fov\\%g\\rate\\25000\\msg\\1%s%s%s%s%s%s\\ip\\%s", name.c_str(),
                   skin.empty() ? "" : "\\skin\\", skin.c_str(), c.hand, double(clampFov(c.fov)),
-                  gender.empty() ? "" : "\\gender\\", gender.c_str(), ip.c_str());
+                  gender.empty() ? "" : "\\gender\\", gender.c_str(), password.empty() ? "" : "\\password\\",
+                  password.c_str(), spectator.empty() ? "" : "\\spectator\\", spectator.c_str(), ip.c_str());
 }
 
 void GameServer::userinfoChanged(int client) {
@@ -1209,6 +1216,20 @@ void GameServer::setFov(float fov) { setFov(0, fov); }
 void GameServer::setHand(int hand) { setHand(0, hand); }
 void GameServer::setSkin(const std::string &skin) { setSkin(0, skin); }
 void GameServer::setGender(const std::string &gender) { setGender(0, gender); }
+void GameServer::setSpectator(const std::string &spectator) { setSpectator(0, spectator); }
+void GameServer::setPassword(const std::string &password) { setPassword(0, password); }
+
+void GameServer::setSpectator(int client, const std::string &spectator) {
+    if (!running_ || !clientActive(client)) return;
+    clients_[size_t(client)].spectator = spectator;
+    userinfoChanged(client);
+}
+
+void GameServer::setPassword(int client, const std::string &password) {
+    if (!running_ || !clientActive(client)) return;
+    clients_[size_t(client)].password = password;
+    userinfoChanged(client);
+}
 
 void GameServer::setSkin(int client, const std::string &skin) {
     if (!running_ || !clientActive(client)) return;

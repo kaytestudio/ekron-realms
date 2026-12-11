@@ -429,14 +429,12 @@ begin
 
     need := 0;
 
-    { 2003-05-14 (SP):  In case a more literal translation is required:
-    if (password^.string_^ <> #0) and }
-    if (password^.string_ <> nil) and (Q_stricmp(password^.string_, 'none') <> 0) then
+    // *password->string: an empty one is no password
+    if (password^.string_ <> nil) and (password^.string_^ <> #0) and (Q_stricmp(password^.string_, 'none') <> 0) then
       need := need or 1;
 
-    { 2003-05-14 (SP):  In case a more literal translation is required:
-    if (spectator_password^.string_^ <> #0) and }
-    if (spectator_password^.string_ <> nil) and (Q_stricmp(spectator_password^.string_, 'none') <> 0) then
+    if (spectator_password^.string_ <> nil) and (spectator_password^.string_^ <> #0) and
+       (Q_stricmp(spectator_password^.string_, 'none') <> 0) then
       need := need or 2;
 
     gi.cvar_set('needpass', va('%d', [need]));

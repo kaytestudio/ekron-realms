@@ -384,15 +384,17 @@ begin
   // as needed
   if (password.modified or spectator_password.modified) then
   begin
-    password.modified := (spectator_password.modified = False);
+    spectator_password.modified := False;
+    password.modified := False;
 
     need := 0;
 
-    if (password.string_ <> nil) and
+    // *password->string: an empty one is no password
+    if (password.string_ <> nil) and (password.string_^ <> #0) and
        (Q_stricmp(password.string_, 'none') <> 0)
     then need := need or 1;
 
-    if (spectator_password.string_ <> nil) and
+    if (spectator_password.string_ <> nil) and (spectator_password.string_^ <> #0) and
        (Q_stricmp(spectator_password.string_, 'none') <> 0)
     then need := need or 2;
 

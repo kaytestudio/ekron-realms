@@ -1124,7 +1124,8 @@ begin
   if (ent^.client^.pers.spectator) then
   begin
     value := Info_ValueForKey (ent^.client^.pers.userinfo, 'spectator');
-    if ( (spectator_password^.string_ <> nil) AND
+    // *spectator_password->string: an empty one is no password
+    if ( (spectator_password^.string_ <> nil) AND (spectator_password^.string_^ <> #0) AND
          (strcmp(spectator_password^.string_, 'none') <> 0) AND
          (strcmp(spectator_password^.string_, value) <> 0)) then
     begin
@@ -1159,8 +1160,8 @@ begin
     // he was a spectator and wants to join the game
     // he must have the right password
     value := Info_ValueForKey (ent^.client^.pers.userinfo, 'password');
-    { if ( (password^.string_^ <> #0) AND   // <<-- Truer to Original Conversion }
-    if ( (password^.string_ <> nil) AND
+    // *password->string: an empty one is no password
+    if ( (password^.string_ <> nil) AND (password^.string_^ <> #0) AND
          (strcmp(password^.string_, 'none') <> 0) AND
          (strcmp(password^.string_, value) <> 0)) then
     begin
@@ -1530,9 +1531,8 @@ begin
   // set spectator
   s := Info_ValueForKey (userinfo, 'spectator');
   // spectators are only supported in deathmatch
-  { 2003-05-08-SP:  Alternative more Literal Conversion in case chosen option is under doubt
-  if (deathmatch^.value <> 0) and (s^ <> #0) and (strcmp(s, '0') <> 0) then }
-  if (deathmatch^.value <> 0) and (s <> nil) and (strcmp(s, '0') <> 0) then
+  // *s: no spectator key (Info_ValueForKey gives '') is not a spectator
+  if (deathmatch^.value <> 0) and (s <> nil) and (s^ <> #0) and (strcmp(s, '0') <> 0) then
     ent^.client^.pers.spectator := true
   else
     ent^.client^.pers.spectator := false;
@@ -1607,13 +1607,11 @@ begin
 
   // check for a spectator
   value := Info_ValueForKey (userinfo, 'spectator');
-  { 2003-05-08-SP:  Alternative more Literal Conversion in case chosen option is under doubt
-  if (deathmatch^.Value <> 0) and (value^ <> #0) and (strcmp(value, '0') <> 0) then }
-  if (deathmatch^.Value <> 0) and (value <> nil) and (strcmp(value, '0') <> 0) then
+  // *value: no spectator key (Info_ValueForKey gives '') is not a spectator
+  if (deathmatch^.Value <> 0) and (value <> nil) and (value^ <> #0) and (strcmp(value, '0') <> 0) then
   begin
-    { 2003-05-08-SP:  Alternative more Literal Conversion in case chosen option is under doubt
-    if ( (spectator_password^.string_^ <> #0) AND }
-    if ( (spectator_password^.string_ <> nil) AND
+    // *spectator_password->string: an empty one is no password
+    if ( (spectator_password^.string_ <> nil) AND (spectator_password^.string_^ <> #0) AND
          (strcmp(spectator_password^.string_, 'none') <> 0) AND
          (strcmp(spectator_password^.string_, value) <> 0)) then
     begin
@@ -1640,9 +1638,8 @@ begin
 {$ENDIF}
     // check for a password
     value := Info_ValueForKey (userinfo, 'password');
-    { 2003-05-08-SP:  Alternative more Literal Conversion in case chosen option is under doubt
-    if ( (password.string_^ <> #0) AND }
-    if ( (password^.string_ <> nil) AND
+    // *password->string: an empty one is no password
+    if ( (password^.string_ <> nil) AND (password^.string_^ <> #0) AND
          (strcmp(password^.string_, 'none') <> 0) AND
          (strcmp(password^.string_, value) <> 0)) then
     begin
