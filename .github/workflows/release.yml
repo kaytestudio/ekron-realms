@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag (v1.0.0, v1.1.0-pre, ...) builds the eight packages
+# Pushing a version tag (v1.0.0, v1.1.0-pre, ...) builds the nine packages
 # with the regular CI workflows and attaches them to that tag's GitHub
 # release. An existing release (made by hand, with its own notes) keeps its
 # notes and gets the files; otherwise the release is created here, as a
@@ -77,6 +77,10 @@ jobs:
           path: in/windows-x86
       - uses: actions/download-artifact@v7
         with:
+          name: ekron-realms-windows-98-zip
+          path: in/windows-98
+      - uses: actions/download-artifact@v7
+        with:
           name: ekron-realms-portmaster-aarch64
           path: in/portmaster
 
@@ -102,6 +106,7 @@ jobs:
           cp "$(one in/windows '*-windows-x64.zip')" "out/ekron-realms-$ver-windows-x64.zip"
           cp "$(one in/windows-arm64 '*-windows-arm64.zip')" "out/ekron-realms-$ver-windows-arm64.zip"
           cp "$(one in/windows-x86 '*-windows-x86.zip')" "out/ekron-realms-$ver-windows-x86.zip"
+          cp "$(one in/windows-98 '*-windows-98.zip')" "out/ekron-realms-$ver-windows-98.zip"
           cp "$(one in/portmaster '*-portmaster-aarch64.zip')" "out/ekron-realms-$ver-portmaster-aarch64.zip"
           (cd out && sha256sum -- * > SHA256SUMS.txt)
           ls -l out
@@ -126,6 +131,7 @@ jobs:
           - **Windows 10 / 11** (\`ekron-realms-$ver-windows-x64.zip\`): unzip it anywhere and run \`ekron-realms.exe\` (no installer; saves go to \`%APPDATA%\\KayteStudio\\EkronRealms\`). The exe is not code-signed, so SmartScreen may warn: choose **More info**, then **Run anyway**.
           - **Windows 11 on ARM** (\`ekron-realms-$ver-windows-arm64.zip\`): the same, built natively for ARM64 (Snapdragon X and other ARM64 PCs).
           - **Windows XP, Vista and later, 32-bit** (\`ekron-realms-$ver-windows-x86.zip\`): the same for 32-bit Windows, from Windows XP SP3 on. The graphics card needs OpenGL 3.3 drivers (GeForce 8, Radeon HD 2000 or newer). On XP and Vista the intro video is skipped.
+          - **Windows 95, 98 and ME** (\`ekron-realms-$ver-windows-98.zip\`): built with an older compiler for Windows 9x, with its own window, input and sound layer (\`ekron-realms.exe\`) and the same game on SDL 1.2 (\`ekron-realms-sdl.exe\`). Needs an OpenGL 1.1 driver; it uses the OpenGL 1.x renderer, without the intro video. \`README-WINDOWS98.txt\` in the zip has the details.
           - **Anbernic RG40XXH and other PortMaster handhelds** (\`ekron-realms-$ver-portmaster-aarch64.zip\`): an aarch64 PortMaster port (OpenGL ES 3.0, gamepad controls). Copy it into PortMaster's \`autoinstall\` folder (PortMaster installs it when it next starts) or unzip it into \`ports/\`, then start **Ekron Realms** from Ports.
           - **macOS** (\`ekron-realms-$ver-macos-unsigned.app.zip\`): the app is only ad-hoc signed: no Developer ID signature, not notarised. Unzip it, then right-click the app and choose **Open** (or run \`xattr -dr com.apple.quarantine EkronRealms.app\`).
           - **Android** (\`ekron-realms-$ver-android-debug.apk\`): a debug build, signed only with the Android debug key, not a release signature. Allow installs from unknown sources to sideload it.

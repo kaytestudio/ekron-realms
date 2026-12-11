@@ -598,6 +598,7 @@ void demoWithoutGame(realms::Engine &engine) {
     view.update(engine, {}, 0.0f, 0.0f, 0.001f, false);
     CHECK(!q2.demoPlaying() && !q2.timeDemoRunning());
     const realms::Quake2Module::TimeDemoResult timed = q2.lastTimeDemo();
+    std::printf("[module] timedemo: %d frames, %.9f s, %.3f fps\n", timed.frames, timed.seconds, timed.fps);
     CHECK(timed.frames == 10 && timed.seconds > 0.0 && std::fabs(timed.fps * timed.seconds - 10.0) < 1e-6);
     {
         char line[96];
@@ -1800,7 +1801,7 @@ int main(int argc, char **argv) {
 #endif
     } else if (!gameLibrary.empty()) {
 #if defined(_WIN32)
-        _putenv_s("REALMS_GAME_LIBRARY", gameLibrary.c_str());
+        _putenv(("REALMS_GAME_LIBRARY=" + gameLibrary).c_str()); // msvcrt copies it; no _putenv_s before XP
 #else
         setenv("REALMS_GAME_LIBRARY", gameLibrary.c_str(), 1);
 #endif

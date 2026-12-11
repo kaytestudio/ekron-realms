@@ -14,7 +14,7 @@
 #   (MinGW.org WSL 5.4.2)         (msvcrt.dll, ANSI Win32), built from source
 #                                 by build_mingw98.sh; MinGW-w64 needs XP
 #   SDL 1.2 (build_sdl12.sh)      SDL.dll; SDL 2 needs XP
-#   Free Pascal 3.2.2 i386-win32  the Pascal parts, as for the XP build
+#   Free Pascal 3.2.2 i386-win32  the Pascal parts, RTL patched for 9x
 #   Wine (32-bit, "Windows 98")   to run the programs
 #
 # Building GCC takes a while (about half an hour on four cores); CI keeps
@@ -44,9 +44,11 @@ COPY build_sdl12.sh /tmp/
 RUN sh /tmp/build_sdl12.sh && rm /tmp/build_sdl12.sh
 ENV SDLDIR=/opt/sdl12
 
-# Free Pascal i386-win32 cross compiler (ppcross386) and its RTL.
-COPY build_fpc_cross.sh /tmp/
-RUN FPC_VERSION=${FPC_VERSION} sh /tmp/build_fpc_cross.sh && rm /tmp/build_fpc_cross.sh
+# Free Pascal i386-win32 cross compiler (ppcross386) and its RTL, patched
+# for 9x (patch_fpc_win98.py) and built with SUPPORT_WIN95.
+COPY build_fpc_cross.sh patch_fpc_win98.py /tmp/
+RUN FPC_VERSION=${FPC_VERSION} FPC_WIN98=1 sh /tmp/build_fpc_cross.sh && \
+    rm /tmp/build_fpc_cross.sh /tmp/patch_fpc_win98.py
 
 # A 32-bit Wine prefix that says it is Windows 98.
 ENV WINEPREFIX=/opt/wine-98 \

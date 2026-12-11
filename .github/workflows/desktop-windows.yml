@@ -676,9 +676,7 @@ jobs:
   # SDL 1.2 built in a container, a probe program checked for Windows 98
   # and run under Wine, and a report of what the game still needs.
   windows-98-probe:
-    name: Windows 98 toolchain and probe
-    # not part of a release (release.yml) until there is a Windows 98 game
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    name: Windows 98 package (.zip, 95/98/ME)
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -715,21 +713,31 @@ jobs:
           tail -n 30 /tmp/tc.log | paste -d '|' - - - - - - | while IFS= read -r g; do echo "::error::[mingw98 tail] $g"; done
           exit 1
 
-      - name: Build and run the probe, report on the game
+      - name: Build the game and the probe, run the tests, check the imports
         run: |
           set +e -uo pipefail
           docker run --rm -v "$PWD:/src" ekron-windows-98 tools/build_windows_98.sh 2>&1 | tee /tmp/build.log
           rc=${PIPESTATUS[0]}
-          grep -E 'missing on Windows|FAIL|error:|Error' /tmp/build.log | grep -v '^Compile errors' | head -n 40 |
+          grep -E 'missing on Windows|FAIL|error:|Error|^build: [0-9]' /tmp/build.log | grep -v '^Compile errors' | head -n 40 |
             paste -d '|' - - - - | while IFS= read -r g; do echo "::warning::[windows-98] $g"; done
           if [ "$rc" != 0 ]; then
             tail -n 40 /tmp/build.log | cut -c1-400 | paste -d '|' - - - - - - - - | while IFS= read -r g; do echo "::error::[windows-98 tail] $g"; done
           fi
           if [ -f output/windows98-report.txt ]; then
-            sed -n '1,4p;/^Targets that failed/p' output/windows98-report.txt | paste -sd '|' - | sed 's/^/::notice::[windows-98 report] /'
+            sed -n '1,4p;/^configure:/p;/_GLIBCXX_USE_/p;/^  none$/p;/steady_clock/p;/^build:/p;/^Targets that failed/p;/^ctest:/p;/tests passed/p' output/windows98-report.txt | paste -sd '|' - | sed 's/^/::notice::[windows-98 report] /'
+            grep -E '\*\*\*|\(Failed\)|Not Run' output/windows98-report.txt | head -n 12 | paste -d '|' - - - - - - | while IFS= read -r g; do echo "::notice::[windows-98 tests] $g"; done
+            sed -n '/^Output of the failing tests:/,/^Imports of/p' output/windows98-report.txt | sed '1d;$d' | head -n 60 |
+              cut -c1-300 | paste -d '|' - - - - - - - - - - - - - - - - - - - - | while IFS= read -r g; do echo "::warning::[windows-98 test output] $g"; done
             grep -E 'error:' output/windows98-report.txt | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::notice::[windows-98 report] $g"; done
           fi
           exit "$rc"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ekron-realms-windows-98-zip
+          path: output/ekron-realms-*-windows-98.zip
+          if-no-files-found: error
 
       - name: Upload the probe and the report
         if: always()

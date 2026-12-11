@@ -346,8 +346,11 @@ inline void runMeshChecks(const RealmsCoreApi *api) {
         CHECK(wb.endpos[0] == 239.96875f);
     }
     // Slanted ramp: normal (-0.7071, 0, 0.7071), surface 64 units up mid-way.
+    // Off the quad's diagonal (y = 0 here): on the shared edge the ramp plane
+    // and the other triangle's bevel give the same fraction, and rounding
+    // picks one (the bevel with x87).
     {
-        const RealmsTrace t = ptrace(api, vec(-136, 0, 200), vec(-136, 0, 0), REALMS_MASK_SOLID);
+        const RealmsTrace t = ptrace(api, vec(-136, -32, 200), vec(-136, -32, 0), REALMS_MASK_SOLID);
         CHECK(t.fraction < 1 && map_suite::near(t.endpos[2], 64.0442f, 0.01f));
         CHECK(map_suite::near(t.plane_normal[0], -0.70710678f) && map_suite::near(t.plane_normal[2], 0.70710678f));
         CHECK(std::string(t.surface_name) == "ramp");

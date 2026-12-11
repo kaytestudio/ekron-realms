@@ -1,0 +1,6 @@
+// <mutex> for the Windows 95/98/ME build: the compiler's header, then what it
+// leaves out without gthreads (ekron98_thread.h). CMake puts this folder in
+// front of the compiler's headers only for EKRON_WINDOWS_98.
+#pragma GCC system_header
+#include_next <mutex>
+#include "ekron98_thread.h"

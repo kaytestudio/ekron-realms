@@ -518,7 +518,7 @@ void runEngineSuite(const std::string &pascalLibrary, RealmsGetApiFn pascalGetAp
         CHECK(engine.pointContents({0, 0, 16}) == 0);
         const realms::TraceResult hull =
             engine.boxTrace({0, 0, 100}, {0, 0, -100}, {-16, -16, -24}, {16, 16, 32}, 0, REALMS_MASK_PLAYERSOLID);
-        CHECK(hull.hit() && hull.endpos[2] == 24.03125f);
+        CHECK(hull.hit() && std::fabs(hull.endpos[2] - 24.03125f) < 1e-4f); // not exact with x87
         const auto ents = realms::Engine::parseEntities(engine.mapEntities());
         CHECK(ents.size() == 2 && realms::Engine::entityValue(ents[1], "classname") == "info_player_start");
         CHECK(ents.size() == 2 && realms::Engine::entityValue(ents[1], "origin") == "32 -64 16");
