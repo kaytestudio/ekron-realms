@@ -43,6 +43,11 @@ gap="$out/windows98-report.txt"
 {
     echo "Ekron Realms $version with i686-pc-mingw32 ($("$cxx" --version | head -n 1))"
     echo
+    if [ -f /opt/mingw98/libstdc++-c99-checks.txt ]; then
+        echo "libstdc++ C99 checks (build_mingw98.sh turns STDIO and STDLIB on for C++11):"
+        cat /opt/mingw98/libstdc++-c99-checks.txt
+        echo
+    fi
     set +e
     cmake -S "$src" -B "$build/game" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$src/cmake/toolchains/i686-pc-mingw32.cmake" \

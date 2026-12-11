@@ -124,6 +124,19 @@ specs="$(dirname "$("$TARGET-gcc" -print-libgcc-file-name)")/specs"
 grep -A1 '^\*link_gcc_c_sequence:' "$specs"
 grep -q -- '--start-group %G %L --end-group' "$specs"
 
+# libstdc++'s configure leaves out the C99 parts of <cstdio> and <cstdlib>
+# (std::snprintf, std::to_string, std::stoll...) with this runtime, although
+# its headers declare them for C++11 and libmingwex has them. Keep what it
+# found for the record, then turn them on for C++11 and later.
+cxxconfig="$PREFIX/$TARGET/include/c++/$GCC_VERSION/$TARGET/bits/c++config.h"
+awk '/checking for ISO C99/ { c = $0; next } c && /result:/ { print c " -> " $NF; c = "" }' \
+    "$WORK/build-gcc/$TARGET/libstdc++-v3/config.log" > "$PREFIX/libstdc++-c99-checks.txt" || true
+grep -n 'USE_C99' "$cxxconfig" >> "$PREFIX/libstdc++-c99-checks.txt" || true
+sed -i -e 's|^/\* #undef _GLIBCXX11_USE_C99_STDIO \*/|#define _GLIBCXX11_USE_C99_STDIO 1|' \
+    -e 's|^/\* #undef _GLIBCXX11_USE_C99_STDLIB \*/|#define _GLIBCXX11_USE_C99_STDLIB 1|' "$cxxconfig"
+grep -q '^#define _GLIBCXX11_USE_C99_STDIO 1' "$cxxconfig"
+grep -q '^#define _GLIBCXX11_USE_C99_STDLIB 1' "$cxxconfig"
+
 # 6. mingwrt and w32api again, now that the compiler can link: the stage 2
 # parts (mingwm10.dll and the rest) need libgcc.
 rm -rf build-wsl && mkdir build-wsl && cd build-wsl
