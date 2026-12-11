@@ -127,7 +127,7 @@ void SDLCALL renderTone(void *, Uint8 *stream, int len) {
 } // namespace
 
 // The smallest step steady_clock makes, in seconds (sys/win98/compat/
-// ekron98_chrono.cpp: the 9x libstdc++ alone steps by 15 ms to 1 s).
+// ekron98_chrono.cpp: the 9x libstdc++ alone steps by 1 ms or more).
 double steadyClockStep() {
     using clock = std::chrono::steady_clock;
     double best = 1e9;
@@ -152,7 +152,7 @@ int main() {
                     (long long)f.QuadPart, int(hc), (long long)c.QuadPart);
     }
 #endif
-    CHECK(step > 0.0 && step < 0.002);
+    CHECK(step > 0.0 && step < 0.0005); // QueryPerformanceCounter: 0.84 us on 9x hardware
 
     // tables
     CHECK(ekron98::scancodeFromSet1(0x11, false) == SDL_SCANCODE_W);

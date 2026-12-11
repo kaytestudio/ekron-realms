@@ -9,8 +9,9 @@
 // never takes the library's chrono.o. With a libstdc++ that has a monotonic
 // clock this file compiles to nothing.
 
+#include <chrono> // first: it defines __GLIBCXX__ and the _GLIBCXX_USE_* macros
+
 #if defined(_WIN32) && defined(__GLIBCXX__)
-#include <chrono>
 
 #if !defined(_GLIBCXX_USE_CLOCK_MONOTONIC)
 #ifndef WIN32_LEAN_AND_MEAN
