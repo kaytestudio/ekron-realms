@@ -4,7 +4,9 @@
 # programs against msvcrt.dll and the ANSI Win32 API that Windows 9x has.
 # MinGW-w64 (the XP build's compiler) needs Windows XP.
 #
-#   binutils 2.32, GCC 9.5.0 (C and C++, win32 threads, dwarf2 exceptions)
+#   binutils 2.32, GCC 9.5.0 (C and C++, win32 threads, dwarf2 exceptions,
+#   no std::filesystem: libstdc++'s needs MinGW-w64, and would use the W
+#   file functions that 98 doesn't have anyway)
 #   and MinGW.org WSL 5.4.2 (the last release; MinGW.org shipped GCC 9.2
 #   with it), installed to $PREFIX (/opt/mingw98).
 #
@@ -70,6 +72,7 @@ mkdir build-gcc && cd build-gcc
 "../gcc-${GCC_VERSION}/configure" --target=$TARGET --prefix="$PREFIX" --with-sysroot="$PREFIX" \
     --enable-languages=c,c++ --enable-threads=win32 --disable-sjlj-exceptions --with-dwarf2 \
     --disable-shared --enable-static --disable-nls --disable-multilib --disable-win32-registry \
+    --disable-libstdcxx-filesystem-ts \
     --disable-libgomp --disable-libssp --disable-libquadmath --disable-lto --with-arch=i686 --with-tune=generic
 make -j"$JOBS" all-gcc
 make install-gcc
