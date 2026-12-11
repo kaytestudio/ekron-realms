@@ -21,7 +21,7 @@ on:
       - 'tools/check_glsl_keywords.py'
       - 'sys/android/app/src/main/cpp/**'
       - 'sys/android/app/src/main/assets/**'
-      - 'tools/docker/windows-x86.Dockerfile'
+      - 'tools/docker/**'
       - 'tools/build_windows_x86.sh'
       - 'tools/check_pe_imports.py'
       - '.github/workflows/desktop-windows.yml'
@@ -40,7 +40,7 @@ on:
       - 'tools/check_glsl_keywords.py'
       - 'sys/android/app/src/main/cpp/**'
       - 'sys/android/app/src/main/assets/**'
-      - 'tools/docker/windows-x86.Dockerfile'
+      - 'tools/docker/**'
       - 'tools/build_windows_x86.sh'
       - 'tools/check_pe_imports.py'
       - '.github/workflows/desktop-windows.yml'
@@ -218,6 +218,18 @@ jobs:
           load: true
           cache-from: type=gha,scope=windows-x86
           cache-to: type=gha,mode=max,scope=windows-x86
+
+      # Docker build logs are not in the annotations: build the Free Pascal
+      # cross compiler again in a plain container to show why it failed.
+      - name: Show why the Free Pascal cross compiler failed
+        if: failure()
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD/tools/docker:/d" ubuntu:24.04 sh -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              ca-certificates curl make fpc binutils-mingw-w64-i686 > /dev/null && sh /d/build_fpc_cross.sh' > /tmp/fpc.log 2>&1 && exit 0
+          grep -nE 'Error|Fatal|error:|make.*\*\*\*' /tmp/fpc.log | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::error::[fpc-cross] $g"; done
+          tail -n 24 /tmp/fpc.log | paste -d '|' - - - - - - | while IFS= read -r g; do echo "::error::[fpc-cross tail] $g"; done
+          exit 1
 
       - name: Build, check the imports and run the tests under Wine
         run: |

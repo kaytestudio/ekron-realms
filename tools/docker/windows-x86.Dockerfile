@@ -19,7 +19,7 @@
 #
 #   MinGW-w64 (i686, posix threads)   the C++ client and tests
 #   Free Pascal 3.2.2 i386-win32      realms_core.dll and realms_game.dll,
-#                                     cross compiler built from fpc-source
+#                                     cross compiler built from source
 #   SDL2 (official MinGW package)     SDL2.dll
 #   Wine (32-bit prefix, set to XP)   ctest and the programs
 # -----------------------------------------------------------------------------
@@ -35,20 +35,13 @@ RUN dpkg --add-architecture i386 && \
         ca-certificates curl make cmake ninja-build python3 zip unzip \
         gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix \
         binutils-mingw-w64-i686 mingw-w64-i686-dev \
-        fpc fpc-source \
+        fpc \
         wine wine32:i386 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Free Pascal i386-win32 cross compiler (ppcross386) and its units. Windows
-# targets use Free Pascal's own assembler and linker, so no binutils are run.
-RUN set -eux; \
-    cp -a /usr/share/fpcsrc/${FPC_VERSION} /tmp/fpcsrc; \
-    cd /tmp/fpcsrc; \
-    make crossall OS_TARGET=win32 CPU_TARGET=i386 BINUTILSPREFIX=i686-w64-mingw32-; \
-    make crossinstall OS_TARGET=win32 CPU_TARGET=i386 BINUTILSPREFIX=i686-w64-mingw32- INSTALL_PREFIX=/usr/local; \
-    ln -sf /usr/local/lib/fpc/${FPC_VERSION}/ppcross386 /usr/local/bin/ppcross386; \
-    printf '#ifdef win32\n-Fu/usr/local/lib/fpc/$fpcversion/units/$fpctarget/*\n#endif\n' >> /etc/fpc.cfg; \
-    cd /; rm -rf /tmp/fpcsrc
+# Free Pascal i386-win32 cross compiler (ppcross386) and its RTL.
+COPY build_fpc_cross.sh /tmp/
+RUN FPC_VERSION=${FPC_VERSION} sh /tmp/build_fpc_cross.sh && rm /tmp/build_fpc_cross.sh
 
 # SDL2's MinGW development package: headers, import library, SDL2.dll.
 RUN set -eux; \
