@@ -36,7 +36,7 @@ type
 
   PCardinal = ^Cardinal;
 
-  TIntegerArray = array[0..MaxInt div SizeOf(Integer)] of Integer;
+  TIntegerArray = array[0..MaxInt div SizeOf(Integer) - 1] of Integer;
   PIntegerArray = ^TIntegerArray;
 {$ENDIF}
 

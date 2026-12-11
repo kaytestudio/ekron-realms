@@ -23,7 +23,7 @@
 #   SDL2 (official MinGW package)     SDL2.dll
 #   Wine (32-bit prefix, set to XP)   ctest and the programs
 # -----------------------------------------------------------------------------
-FROM --platform=linux/amd64 ubuntu:24.04
+FROM ubuntu:24.04
 
 ARG SDL2_VERSION=2.32.10
 ARG FPC_VERSION=3.2.2
