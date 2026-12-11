@@ -60,9 +60,16 @@ make -j"$JOBS" all-gcc
 make install-gcc
 cd "$WORK"
 
+# The objects don't depend on the generated headers, so a parallel make can
+# compile them first: generate those before.
+wsl_generated_headers() {
+    for d in mingwrt w32api; do make -C "$d" _mingw.h w32api.h; done
+}
+
 # 4. mingwrt and w32api, built with that compiler
 mkdir build-wsl && cd build-wsl
 "$WSL_SRC/configure" --host=$TARGET --build="$(gcc -dumpmachine)" --prefix="$PREFIX/$TARGET"
+wsl_generated_headers
 make -j"$JOBS"
 make install
 cd "$WORK"
@@ -77,6 +84,7 @@ cd "$WORK"
 # parts (mingwm10.dll and the rest) need libgcc.
 rm -rf build-wsl && mkdir build-wsl && cd build-wsl
 "$WSL_SRC/configure" --host=$TARGET --build="$(gcc -dumpmachine)" --prefix="$PREFIX/$TARGET"
+wsl_generated_headers
 make -j"$JOBS"
 make install
 cd /
