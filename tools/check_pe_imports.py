@@ -19,8 +19,9 @@ a program that asks for 6.0) and that the program is not for another CPU.
 
 --windows 98 has no list of its own: it takes Windows XP's and removes
 every function that KernelEx (the compatibility layer for Windows 98 SE and
-ME) had to add or stub because 98 doesn't have it or only has an empty stub
-(most of the W functions), and only knows the DLLs that come with 98 SE.
+ME) had to add because 98 doesn't have it or only has an empty stub (most of
+the W functions; those load but fail), and only knows the DLLs that come
+with 98 SE.
 KernelEx's lists are downloaded the same way, from a pinned commit.
 """
 
@@ -51,6 +52,21 @@ KERNELEX_LISTS = {
     "winmm.dll": ["apilibs/kexbasen/winmm/_winmm_apilist.c"],
     "winspool.drv": ["apilibs/kexbasen/winspool/_winspool_apilist.c"],
     "ws2_32.dll": ["apilibs/kexbasen/ws2_32/_ws2_32_apilist.c"],
+}
+
+# KernelEx replaces these too (with a _new function), but Windows 98 has them
+# and they work: the W functions that Microsoft documents as working on
+# Windows 95/98/ME without the Layer for Unicode, and A functions that
+# KernelEx only extends.
+ON_98_ANYWAY = {
+    "kernel32.dll": {"MultiByteToWideChar", "WideCharToMultiByte", "lstrlenW", "GetCommandLineW",
+                     "EnumResourceLanguagesW", "EnumResourceNamesW", "EnumResourceTypesW",
+                     "FindResourceW", "FindResourceExW", "MapViewOfFile", "MapViewOfFileEx"},
+    "user32.dll": {"MessageBoxW", "MessageBoxExW", "GetDesktopWindow", "MapVirtualKeyA", "MapVirtualKeyExA"},
+    "gdi32.dll": {"ExtTextOutW", "TextOutW", "GetCharWidthW", "GetTextExtentPointW", "GetTextExtentPoint32W",
+                  "GetTextExtentExPointW", "ExtTextOutA", "EnumFontFamiliesExA"},
+    "ws2_32.dll": {"select"},
+    "shell32.dll": {"SHGetSpecialFolderPathA"},
 }
 
 # The system DLLs of Windows 98 SE that are in SPECS too.
@@ -125,17 +141,17 @@ def kernelex_missing(spec_dir, dll):
     """Functions of that DLL that Windows 98 doesn't have or only stubs.
 
     KernelEx's API lists have lines like DECL_API("CreateFileW", CreateFileW_new):
-    _new and _stub are functions it adds, _fix ones that 98 has with a bug,
-    which programs can still import."""
+    _new and _stub are functions it adds or that 98 only has as a stub. The
+    other suffixes (_fix, _NEW, _nothunk, ...) wrap functions 98 has."""
     names = set()
     for path in KERNELEX_LISTS.get(dll, []):
         local = os.path.join(spec_dir, "kernelex-" + KERNELEX_COMMIT[:12], path.replace("/", "_"))
         download(KERNELEX_REPO, KERNELEX_COMMIT, path, local)
         with open(local, encoding="latin-1") as f:
             for name, impl in re.findall(r'DECL_API\("([A-Za-z_][A-Za-z0-9_]*)",\s*([A-Za-z0-9_]+)\)', f.read()):
-                if not impl.endswith("_fix"):
+                if impl.endswith(("_new", "_stub")):
                     names.add(name)
-    return names
+    return names - ON_98_ANYWAY.get(dll, set())
 
 
 def fetch_specs(spec_dir, dlls):
