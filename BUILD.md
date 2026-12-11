@@ -133,7 +133,7 @@ Some things to know:
 
 ## Windows 11
 
-The native C++ client (`ekron-realms.exe`, SDL2 + OpenGL) runs on 64-bit Windows 10 and 11, x64 and ARM64. CI (`.github/workflows/desktop-windows.yml`) builds it on Windows Server 2025, the server edition of Windows 11 24H2, with both toolchains below, and makes the release ZIP with MinGW.
+The native C++ client (`ekron-realms.exe`, SDL2 + OpenGL) runs on 64-bit Windows 10 and 11, x64 and ARM64. CI (`.github/workflows/desktop-windows.yml`) builds it on Windows Server 2025, the server edition of Windows 11 24H2, with both toolchains below, and makes the release ZIP with MinGW. A 32-bit build for Windows XP and later is cross-built on Linux, see [Windows XP and Vista (32-bit)](#windows-xp-and-vista-32-bit).
 
 ### MinGW-w64 (MSYS2 UCRT64)
 
@@ -188,6 +188,44 @@ cmake --build build
 ```
 
 No Free Pascal release targets aarch64-win64 yet (3.2.4 included), and programs from the aarch64-win64 compiler on Free Pascal's main branch still crash at startup (tried at `37918075`: even an empty program). The `windows-arm64-zip` job in `desktop-windows.yml` (GitHub's `windows-11-arm` runner) therefore builds the compiler from [Tino Teuber's fork](https://gitlab.com/tino-teuber/fpc-source) of main, which carries the aarch64-win64 fixes, at a pinned commit. It uses the Lazarus x86_64 compiler, which runs under Windows 11's x64 emulation: `make -C compiler cycle CPU_TARGET=aarch64 OS_TARGET=win64 BINUTILSPREFIX= NoNativeBinaries=1` makes the cross compiler `ppcrossa64.exe`, an x86_64 program, and then `make -C rtl all FPC=<ppcrossa64.exe> CPU_TARGET=aarch64 OS_TARGET=win64 BINUTILSPREFIX=` builds the RTL. Both need clang on `PATH` as the assembler. An `fpc.cfg` next to `ppcrossa64.exe` holding `-Fu<the RTL units>` is all the core and the game module need. Before building the game, the job checks that the compiler's programs run and that one of its DLLs loads into a clang program and handles a Pascal exception. In an MSYS2 shell, set `MSYS2_ARG_CONV_EXCL='*'` before running the compiler by hand, or MSYS2 rewrites `-FuC:/...` arguments. Without `FPC_EXECUTABLE`, the build uses the C++ reference core, and map mode runs without the game.
+
+### Windows XP and Vista (32-bit)
+
+A 32-bit build (`ekron-realms-<version>-windows-x86.zip`) runs on Windows XP SP3, Vista and every later 32- or 64-bit Windows. It is cross-built on Linux, in a container that also runs the tests under 32-bit Wine. The graphics card still needs OpenGL 3.3 drivers (GeForce 8, Radeon HD 2000 or newer), and the processor SSE2. The intro video needs Windows 7's Media Foundation, so on XP and Vista the game starts without it. Windows 98 and ME can't run this build; [docs/WINDOWS98.md](docs/WINDOWS98.md) lists what a port to them would need.
+
+With Docker (Docker Desktop on macOS and Windows, or Docker Engine on Linux), from the repository root:
+
+```bash
+docker compose run --rm windows-x86
+# -> build-windows-x86/ (build tree), output/ekron-realms-<version>-windows-x86.zip
+```
+
+Without Compose:
+
+```bash
+docker build --platform linux/amd64 -t ekron-windows-x86 -f tools/docker/windows-x86.Dockerfile tools/docker
+docker run --rm --platform linux/amd64 -v "$PWD:/src" ekron-windows-x86
+```
+
+The image is always `linux/amd64`, because Wine runs 32-bit Windows programs only on x86. On an Apple Silicon Mac, Docker Desktop emulates it (Rosetta or QEMU): slower, but it works. Building the image the first time takes a while, since it compiles the Free Pascal cross compiler.
+
+What is in the image (`tools/docker/windows-x86.Dockerfile`):
+
+- MinGW-w64 GCC for i686 with the posix thread model, and winpthreads rebuilt for XP (Ubuntu's calls `GetTickCount64`, which XP doesn't have)
+- Free Pascal 3.2.2 and its i386-win32 cross compiler (`ppcross386`), built from the Free Pascal sources, for `realms_core.dll` and `realms_game.dll`
+- SDL2's official MinGW package in `/opt/SDL2`
+- Wine with a 32-bit prefix set to Windows XP, and 32-bit GStreamer for Wine's Media Foundation
+
+The container runs `tools/build_windows_x86.sh`, which works on any Linux with the same tools. It configures with `cmake/toolchains/i686-w64-mingw32.cmake`, builds, checks the imports, runs `ctest` (each test program through Wine, set as the toolchain's `CMAKE_CROSSCOMPILING_EMULATOR`) and runs `cpack -G ZIP`. Environment variables: `BUILD_DIR`, `OUTPUT_DIR`, `SDL2_DIR`, `BUILD_TYPE`, `SKIP_TESTS=1` and `CMAKE_FLAGS`. To run the game itself under Wine from the container, which needs an X display, use `wine build-windows-x86/ekron-realms.exe`.
+
+Wine has the newer Windows functions, so a test passing under Wine doesn't show that XP would load the program. `tools/check_pe_imports.py --windows xp <files>` does: it reads every import of the exe and the DLLs and looks it up in ReactOS's export lists (Windows Server 2003), less what XP doesn't have, and checks the PE header's OS version. `--windows vista` or `7` checks against a later Windows.
+
+Two CMake settings do the XP part:
+
+- `EKRON_WINDOWS_XP` (on by default in 32-bit MinGW builds) builds against XP's Windows headers (`_WIN32_WINNT=0x0501`), marks the exe and DLLs for Windows 5.1 and uses SSE2 for floating point.
+- `FPC_TARGET_FLAGS` selects Free Pascal's target in a cross build (`-Twin32 -Pi386` here, set automatically from the toolchain). 32-bit Free Pascal code also gets `-CfSSE2`, so its floating point matches the C++ side.
+
+The `windows-x86-zip` job in `desktop-windows.yml` builds the same container on GitHub's Ubuntu runner, and `windows-x86-run` starts the package on Windows Server 2025 (as a 32-bit program under WoW64).
 
 ---
 
@@ -412,7 +450,7 @@ python3 -m unittest discover -s tests/network
 | :--- | :--- |
 | Linux | `.deb` and `.tar.gz` |
 | macOS | `.dmg` and `.tar.gz` (without SDL2, see [macOS](#macos)) |
-| Windows | `ekron-realms-<version>-windows-x64.zip` or `-windows-arm64.zip` |
+| Windows | `ekron-realms-<version>-windows-x64.zip`, `-windows-arm64.zip` or `-windows-x86.zip` |
 
 ### Releases
 
@@ -426,8 +464,9 @@ Pushing a tag that starts with `v` (for example `git tag v1.0.0 && git push orig
 | `ekron-realms-<version>-ios-debug-unsigned.ipa` | `ios-sandbox.yml` (unsigned) |
 | `ekron-realms-<version>-windows-x64.zip` | `desktop-windows.yml` (MinGW-w64; exe not code-signed) |
 | `ekron-realms-<version>-windows-arm64.zip` | `desktop-windows.yml` (LLVM-MinGW + Free Pascal aarch64-win64, Windows 11 on ARM; exe not code-signed) |
+| `ekron-realms-<version>-windows-x86.zip` | `desktop-windows.yml` (MinGW-w64 i686 + Free Pascal i386-win32 in a Linux container, Windows XP SP3 and later; exe not code-signed) |
 | `ekron-realms-<version>-portmaster-aarch64.zip` | `handheld-portmaster.yml` (PortMaster port: Anbernic RG40XXH and other aarch64 handhelds) |
-| `SHA256SUMS.txt` | checksums of the seven |
+| `SHA256SUMS.txt` | checksums of the eight |
 
 A release that already exists keeps its notes and gets the files (re-running replaces them). Otherwise the workflow creates the release with install notes and generated release notes, as a pre-release when the version has a suffix (`v1.1.0-rc1`). Tag pushes don't trigger the six build workflows on their own, so each tag is built once. The workflow warns when the tag differs from `project(EkronRealms VERSION ...)` in `CMakeLists.txt`. That project version is also the version inside every package: the desktop builds, the Android `versionName` (with `versionCode` = x·10000 + y·100 + z, read by `sys/android/app/build.gradle.kts`) and the iOS `MARKETING_VERSION` (passed by `ios-sandbox.yml`). The Android and iOS workflows check it in the built app, so bump it in `CMakeLists.txt` only.
 

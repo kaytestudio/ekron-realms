@@ -19,6 +19,7 @@ Also:
 | Linux | `sys/desktop/` | SDL2, OpenGL 3.3, `.deb` | [desktop-debian](.github/workflows/desktop-debian.yml) |
 | macOS | `sys/desktop/` | SDL2, OpenGL 3.3, `.app` | [desktop-macos](.github/workflows/desktop-macos.yml) |
 | Windows 10/11 (x64, ARM64) | `sys/desktop/` | SDL2, OpenGL 3.3, `.zip` | [desktop-windows](.github/workflows/desktop-windows.yml) |
+| Windows XP SP3, Vista and later (x86, 32-bit) | `sys/desktop/` | SDL2, OpenGL 3.3, `.zip`, cross-built in a Linux container | [desktop-windows](.github/workflows/desktop-windows.yml) |
 | Handhelds (aarch64 Linux) | `sys/desktop/`, `sys/portmaster/` | SDL2, OpenGL ES 3.0, PortMaster | [handheld-portmaster](.github/workflows/handheld-portmaster.yml) |
 | Android | `sys/android/` | GameActivity, OpenGL ES 3.0 | [android-sandbox](.github/workflows/android-sandbox.yml) |
 | iOS | `sys/ios/` | UIKit, Metal | [ios-sandbox](.github/workflows/ios-sandbox.yml) |
@@ -26,7 +27,7 @@ Also:
 
 ## Download
 
-[Releases](https://github.com/kaytestudio/ekron-realms/releases) have a `.deb`, a macOS app, an Android debug APK and an unsigned iOS IPA. Windows x64 and ARM64 zips and a PortMaster zip are added from the release after 1.0.0. None of them are signed with a store or developer certificate:
+[Releases](https://github.com/kaytestudio/ekron-realms/releases) have a `.deb`, a macOS app, an Android debug APK and an unsigned iOS IPA. Windows x64, ARM64 and 32-bit (XP and later) zips and a PortMaster zip are added from the release after 1.0.0. None of them are signed with a store or developer certificate:
 
 - macOS: unzip, then right-click `EkronRealms.app` and choose **Open** (or `xattr -dr com.apple.quarantine EkronRealms.app`).
 - Windows: unzip anywhere and run `ekron-realms.exe`. If SmartScreen warns, choose **More info**, then **Run anyway**.

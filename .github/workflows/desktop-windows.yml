@@ -288,8 +288,8 @@ jobs:
       - name: Run the 32-bit client
         run: |
           set -euo pipefail
-          rm -rf /tmp/pkg && mkdir -p /tmp/pkg && unzip -q in/ekron-realms-*-windows-x86.zip -d /tmp/pkg
-          APP="$(ls -d /tmp/pkg/ekron-realms-*-windows-x86)"
+          7z x -y -bd -opkg in/ekron-realms-*-windows-x86.zip > /dev/null # Git Bash has no unzip
+          APP="$(ls -d "$PWD"/pkg/ekron-realms-*-windows-x86)"
           cd /tmp
           "$APP/ekron-realms.exe" --version
           "$APP/ekron-realms.exe" --headless-smoke
