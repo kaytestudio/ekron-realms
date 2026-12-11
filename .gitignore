@@ -17,6 +17,7 @@
 bin/
 lib/
 build/
+build-windows-x86/
 output/
 backup/
 

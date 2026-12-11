@@ -18,6 +18,19 @@ find_program(FPC_EXECUTABLE
 
 set(FPC_DARWIN_SDK_FLAGS "")
 
+# Target selection for a cross build, passed to every fpc call. Cross
+# compiling to Windows with a MinGW-w64 toolchain picks the matching Free
+# Pascal target (the fpc driver then runs ppcross386 or ppcrossx64); set it
+# by hand for other cross builds.
+set(FPC_TARGET_FLAGS "" CACHE STRING "fpc options that select the target of a cross build (e.g. -Twin32;-Pi386)")
+if(NOT FPC_TARGET_FLAGS AND CMAKE_CROSSCOMPILING AND WIN32)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+        set(FPC_TARGET_FLAGS -Twin32 -Pi386 CACHE STRING "fpc options that select the target of a cross build" FORCE)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(FPC_TARGET_FLAGS -Twin64 -Px86_64 CACHE STRING "fpc options that select the target of a cross build" FORCE)
+    endif()
+endif()
+
 if(FPC_EXECUTABLE)
     execute_process(
         COMMAND ${FPC_EXECUTABLE} -iV
@@ -33,18 +46,26 @@ if(FPC_EXECUTABLE)
     endif()
 
     execute_process(
-        COMMAND ${FPC_EXECUTABLE} -iTP
+        COMMAND ${FPC_EXECUTABLE} ${FPC_TARGET_FLAGS} -iTP
         OUTPUT_VARIABLE FPC_TARGET_CPU
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET
     )
 
     execute_process(
-        COMMAND ${FPC_EXECUTABLE} -iTO
+        COMMAND ${FPC_EXECUTABLE} ${FPC_TARGET_FLAGS} -iTO
         OUTPUT_VARIABLE FPC_TARGET_OS
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET
     )
+
+    # 32-bit x86: SSE2 for Single and Double, like the C++ side (-mfpmath=sse)
+    # and like x86_64. With the x87 default, intermediate results keep 80-bit
+    # precision and traces and plane math come out slightly differently.
+    set(FPC_CPU_FLAGS "")
+    if(FPC_TARGET_CPU STREQUAL "i386")
+        set(FPC_CPU_FLAGS -CfSSE2)
+    endif()
 
     if(APPLE)
         execute_process(
@@ -134,6 +155,8 @@ function(add_fpc_executable target)
     add_custom_command(
         OUTPUT "${OUTPUT_PATH}"
         COMMAND ${FPC_EXECUTABLE}
+            ${FPC_TARGET_FLAGS}
+            ${FPC_CPU_FLAGS}
             ${INCLUDE_FLAGS}
             ${FPC_DARWIN_SDK_FLAGS}
             ${FPC_COMPILE_FLAGS}
@@ -203,6 +226,8 @@ function(add_fpc_library target)
     add_custom_command(
         OUTPUT "${_out}"
         COMMAND ${FPC_EXECUTABLE}
+            ${FPC_TARGET_FLAGS}
+            ${FPC_CPU_FLAGS}
             ${_flags}
             ${FPC_DARWIN_SDK_FLAGS}
             ${FPCL_COMPILE_FLAGS}

@@ -11,6 +11,17 @@
 // waits for the other's interleaving in the file), and the clock is the soundtrack's position (frames the
 // audio output has consumed), interpolated with wall time between audio
 // callbacks and after the soundtrack ends; without sound it is wall time.
+//
+// The source reader is Windows 7's. The 32-bit build targets Windows XP
+// (_WIN32_WINNT 0x0501), whose headers leave it out; this file can still
+// use it because nothing from Media Foundation is linked: on XP and Vista
+// mfreadwrite.dll is missing and the game starts without the intro.
+#if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0601
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#undef WINVER
+#define WINVER 0x0601
+#endif
 
 #include "IntroVideo.h"
 

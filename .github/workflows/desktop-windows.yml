@@ -21,6 +21,9 @@ on:
       - 'tools/check_glsl_keywords.py'
       - 'sys/android/app/src/main/cpp/**'
       - 'sys/android/app/src/main/assets/**'
+      - 'tools/docker/**'
+      - 'tools/build_windows_x86.sh'
+      - 'tools/check_pe_imports.py'
       - '.github/workflows/desktop-windows.yml'
   pull_request:
     paths:
@@ -37,6 +40,9 @@ on:
       - 'tools/check_glsl_keywords.py'
       - 'sys/android/app/src/main/cpp/**'
       - 'sys/android/app/src/main/assets/**'
+      - 'tools/docker/**'
+      - 'tools/build_windows_x86.sh'
+      - 'tools/check_pe_imports.py'
       - '.github/workflows/desktop-windows.yml'
 
 permissions:
@@ -182,6 +188,115 @@ jobs:
           name: ekron-realms-windows-zip
           path: build/ekron-realms-*-windows-x64.zip
           if-no-files-found: error
+
+  # 32-bit Windows (XP SP3, Vista and later), cross-built on Ubuntu with
+  # MinGW-w64 and Free Pascal i386-win32 in the container that
+  # `docker compose run --rm windows-x86` uses (tools/docker/
+  # windows-x86.Dockerfile). tools/build_windows_x86.sh checks every program
+  # and DLL against Windows XP's exports and runs the tests under Wine.
+  windows-x86-zip:
+    name: Windows x86 package (.zip, XP and later)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          clean: true
+          fetch-depth: 1
+          submodules: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the container (MinGW-w64, Free Pascal i386-win32, SDL2, Wine)
+        uses: docker/build-push-action@v7
+        with:
+          context: tools/docker
+          file: tools/docker/windows-x86.Dockerfile
+          platforms: linux/amd64
+          tags: ekron-windows-x86
+          load: true
+          cache-from: type=gha,scope=windows-x86
+          cache-to: type=gha,mode=max,scope=windows-x86
+
+      # Docker build logs are not in the annotations: build the Free Pascal
+      # cross compiler again in a plain container to show why it failed.
+      - name: Show why the Free Pascal cross compiler failed
+        if: failure()
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD/tools/docker:/d" ubuntu:24.04 sh -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              ca-certificates curl make fpc binutils-mingw-w64-i686 > /dev/null && sh /d/build_fpc_cross.sh' > /tmp/fpc.log 2>&1 && exit 0
+          grep -nE 'Error|Fatal|error:|make.*\*\*\*' /tmp/fpc.log | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::error::[fpc-cross] $g"; done
+          tail -n 24 /tmp/fpc.log | paste -d '|' - - - - - - | while IFS= read -r g; do echo "::error::[fpc-cross tail] $g"; done
+          exit 1
+
+      - name: Build, check the imports and run the tests under Wine
+        run: |
+          set -uo pipefail
+          docker run --rm -v "$PWD:/src" ekron-windows-x86 tools/build_windows_x86.sh 2>&1 | tee /tmp/build.log && exit 0
+          # Failures as annotations: missing imports, failed tests, errors.
+          grep -E 'missing on Windows|need a newer Windows|tests FAILED|^\s*[0-9]+ - |error:|Error:|Fatal:' /tmp/build.log |
+            head -n 60 | paste -d '|' - - - - - - | while IFS= read -r group; do echo "::error::[windows-x86] $group"; done
+          # The output of each failed test (the job log isn't always reachable).
+          python3 - <<'PY' || true
+          import re
+          log = open('build-windows-x86/Testing/Temporary/LastTest.log', errors='replace').read()
+          for m in re.finditer(r'Testing: (\S+)\n(.*?)"\1" end time', log, re.S):
+              block = m.group(2)
+              if 'Test Passed.' in block:
+                  continue
+              cmd = re.search(r'^Command: (.*)$', block, re.M)
+              out = block.split('<end of output>')[0].split('Output:\n', 1)[-1].split('\n', 1)[-1]
+              lines = [cmd.group(1) if cmd else ''] + [l.strip() for l in out.splitlines()[-30:]]
+              print('::error::[test %s] %s' % (m.group(1), ' | '.join(lines)[-3500:]))
+          PY
+          exit 1
+
+      - name: Check the package
+        run: |
+          set -euo pipefail
+          ZIP="$(ls output/ekron-realms-*-windows-x86.zip)"
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg && unzip -q "$ZIP" -d /tmp/pkg
+          APP="$(ls -d /tmp/pkg/ekron-realms-*-windows-x86)"
+          ls "$APP"
+          for f in ekron-realms.exe SDL2.dll realms_core.dll realms_game.dll; do test -f "$APP/$f"; done
+          python3 tools/check_pe_imports.py --windows xp "$APP"/*.exe "$APP"/*.dll
+
+      - name: Upload Windows x86 package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ekron-realms-windows-x86-zip
+          path: output/ekron-realms-*-windows-x86.zip
+          if-no-files-found: error
+
+  # The 32-bit package on a real Windows (WoW64), from the extracted folder.
+  windows-x86-run:
+    name: Windows x86 package on Windows
+    needs: windows-x86-zip
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: ekron-realms-windows-x86-zip
+          path: in
+
+      - name: Run the 32-bit client
+        run: |
+          set -euo pipefail
+          7z x -y -bd -opkg in/ekron-realms-*-windows-x86.zip > /dev/null # Git Bash has no unzip
+          APP="$(ls -d "$PWD"/pkg/ekron-realms-*-windows-x86)"
+          cd /tmp
+          "$APP/ekron-realms.exe" --version
+          "$APP/ekron-realms.exe" --headless-smoke
+          "$APP/ekron-realms.exe" --engine-info | tee /tmp/engine-info.log
+          REALMS_CORE=pascal "$APP/ekron-realms.exe" --headless-smoke | tee /tmp/pascal-smoke.log
+          grep -q 'realmsCore=pascal-quake2' /tmp/pascal-smoke.log
+          grep -q 'Quake 2 game API 3' /tmp/engine-info.log
 
   # Windows 11 on ARM (Snapdragon X, ...): the same package, native ARM64.
   # LLVM-MinGW (MSYS2 CLANGARM64) for the C++, SDL2 built from source (its
