@@ -83,8 +83,14 @@ bool GameNetClient::connect(const std::string &address, const Userinfo &userinfo
     server_ = to;
     userinfo_ = userinfo;
     reason_.clear();
+    // random_device can be a fixed-seed generator (MinGW.org, no RDRAND), so
+    // mix in the clock, as Quake 2 does, and a counter for clients that
+    // connect in the same tick
+    static uint32_t connects = 0;
     std::random_device rd;
-    qport_ = uint16_t(1 + rd() % 65535);
+    const uint32_t mix = rd() ^ uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^
+                         (++connects * 0x9E3779B9u);
+    qport_ = uint16_t(1 + mix % 65535);
     startHandshake(now);
     poll(now); // the first getchallenge goes now
     return true;

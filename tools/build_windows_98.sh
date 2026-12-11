@@ -64,6 +64,12 @@ set +e
         cat /opt/mingw98/libstdc++-c99-checks.txt
         echo
     fi
+    cxxconfig=$(find /opt/mingw98 -path '*/bits/c++config.h' | head -n 1)
+    if [ -n "$cxxconfig" ]; then
+        echo "libstdc++ clocks (without USE_CLOCK_MONOTONIC, sys/win98/compat/ekron98_chrono.cpp supplies them):"
+        grep -E '_GLIBCXX_USE_(CLOCK_MONOTONIC|CLOCK_REALTIME|GETTIMEOFDAY)' "$cxxconfig" || echo "  none"
+        echo
+    fi
     cmake -S "$src" -B "$game" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$src/cmake/toolchains/i686-pc-mingw32.cmake" \
         -DSDL12_DIR="$sdl" > "$build/configure.log" 2>&1

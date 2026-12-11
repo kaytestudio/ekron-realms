@@ -6,9 +6,12 @@
 
 #include "Platform98.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <string>
 
@@ -116,7 +119,26 @@ void SDLCALL renderTone(void *, Uint8 *stream, int len) {
 
 } // namespace
 
+// The smallest step steady_clock makes, in seconds (sys/win98/compat/
+// ekron98_chrono.cpp: the 9x libstdc++ alone steps by 15 ms to 1 s).
+double steadyClockStep() {
+    using clock = std::chrono::steady_clock;
+    double best = 1e9;
+    for (int i = 0; i < 5; i++) {
+        const auto t0 = clock::now();
+        auto t1 = t0;
+        const std::time_t limit = std::time(nullptr) + 3; // a clock that never moves
+        while (t1 == t0 && std::time(nullptr) < limit) t1 = clock::now();
+        best = std::min(best, std::chrono::duration<double>(t1 - t0).count());
+    }
+    return best;
+}
+
 int main() {
+    const double step = steadyClockStep();
+    std::printf("steady_clock step: %.6f ms\n", step * 1000.0);
+    CHECK(step > 0.0 && step < 0.002);
+
     // tables
     CHECK(ekron98::scancodeFromSet1(0x11, false) == SDL_SCANCODE_W);
     CHECK(ekron98::scancodeFromSet1(0x1E, false) == SDL_SCANCODE_A);

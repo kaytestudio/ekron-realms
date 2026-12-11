@@ -1,17 +1,18 @@
 // std::chrono clocks for the Windows 9x build.
 //
-// GCC 9's libstdc++, cross-built for MinGW.org, finds neither clock_gettime
-// nor gettimeofday, so its steady_clock::now() and system_clock::now() fall
-// back to std::time(): one-second steps, which breaks frame timing, timedemo
-// and every network timeout. These definitions replace the two functions;
-// libstdc++ is linked statically, so the linker takes them before it looks
-// at the library's chrono.o. With a libstdc++ that has a real monotonic clock
-// this file compiles to nothing.
+// GCC 9's libstdc++, cross-built for MinGW.org, has no monotonic clock, so
+// steady_clock::now() falls back to the system time (10 to 55 ms steps on 9x,
+// 15.6 ms under Wine) or even to std::time() (one-second steps). That breaks
+// frame timing, timedemo and the network timeouts. These definitions replace
+// steady_clock::now() and system_clock::now(); libstdc++ is linked
+// statically and this object always is (an OBJECT library), so the linker
+// never takes the library's chrono.o. With a libstdc++ that has a monotonic
+// clock this file compiles to nothing.
 
 #if defined(_WIN32) && defined(__GLIBCXX__)
 #include <chrono>
 
-#if !defined(_GLIBCXX_USE_CLOCK_MONOTONIC) && !defined(_GLIBCXX_USE_CLOCK_REALTIME)
+#if !defined(_GLIBCXX_USE_CLOCK_MONOTONIC)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
