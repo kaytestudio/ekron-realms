@@ -14,6 +14,14 @@ The 32-bit Windows build (`ekron-realms-<version>-windows-x86.zip`, see [BUILD.m
 | Intro video | Media Foundation (Windows 7) | Already skipped on XP and Vista; on 98 too. |
 | Import check | `tools/check_pe_imports.py --windows xp` | Done: `--windows 98` takes the XP lists, removes every function that [KernelEx](https://github.com/metaxor/KernelEx) (the compatibility layer for 98 SE and ME) had to add or stub, accepts only DLLs that come with 98 SE and PE headers up to 4.10. It is stricter than a real 98, never looser, as far as KernelEx's lists go. |
 
+## What the XP package imports that 98 lacks
+
+The XP job in CI lists it (`check_pe_imports.py --windows 98` on the package, as notices). At the time of writing:
+
+- `realms_core.dll` and `realms_game.dll` (Free Pascal 3.2.2 RTL): `OpenThread` and `TryEnterCriticalSection` are not in Windows 98 at all, so the DLLs don't load. The RTL has a `SUPPORT_WIN95` define for the second (it looks it up at run time); `OpenThread` (for thread names) needs the same. The rest are W functions that 98 only has as stubs (`CreateFileW`, `LoadLibraryW`, `FormatMessageW`, `CompareStringW`, `GetLocaleInfoW`, `CharUpperBuffW`, `CharLowerBuffW`): they load but fail, and the RTL opens every file with `CreateFileW`. So the 98 build needs an RTL built with `SUPPORT_WIN95` and patched to fall back to the A functions, or the Microsoft Layer for Unicode (`unicows.dll`) linked in front of it.
+- `ekron-realms.exe`: `std::filesystem` (the W file functions, volume functions and `CreateHardLinkW`), `getaddrinfo`/`freeaddrinfo`, `AttachConsole` (`WindowsConsole.cpp`), `GetFileSizeEx`, `GetThreadTimes` and `TryEnterCriticalSection` from winpthreads, and a PE header asking for 5.1.
+- `SDL2.dll`: about 40 functions, raw input, `setupapi.dll`; it is replaced by SDL 1.2 or the own Win32 layer anyway.
+
 The game's data is also large for a machine of that time: the city models and textures in `sys/android/app/src/main/assets` load into memory together, and a Windows 98 PC typically has 64 to 256 MB.
 
 ## A possible order
