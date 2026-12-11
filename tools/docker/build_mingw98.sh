@@ -29,6 +29,12 @@ curl -fsSL "https://ftp.gnu.org/gnu/gcc/gcc-${GCC_VERSION}/gcc-${GCC_VERSION}.ta
 curl -fsSL "https://codeload.github.com/mingw-w32/mingw-org-wsl/tar.gz/refs/tags/${WSL_TAG}" | tar xz
 WSL_SRC="$WORK/mingw-org-wsl-${WSL_TAG}"
 
+# libstdc++'s std::filesystem (src/c++17/fs_*.cc, always built in GCC 9)
+# only compiles against MinGW-w64; leave it out.
+sed -i -e 's/\bcow-fs_\(dir\|ops\|path\)\.\(lo\|cc\)\b//g' -e 's/\bfs_\(dir\|ops\|path\)\.lo\b//g' \
+    -e '/^\tfs_\(dir\|ops\|path\)\.cc \\$/d' "gcc-${GCC_VERSION}/libstdc++-v3/src/c++17/Makefile.in"
+if grep -q 'fs_ops' "gcc-${GCC_VERSION}/libstdc++-v3/src/c++17/Makefile.in"; then exit 1; fi
+
 # 1. binutils
 mkdir build-binutils && cd build-binutils
 "../binutils-${BINUTILS_VERSION}/configure" --target=$TARGET --prefix="$PREFIX" --with-sysroot="$PREFIX" \
