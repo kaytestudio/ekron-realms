@@ -89,6 +89,12 @@ set +e
         (cd "$game" && ctest -j"$jobs" --timeout 300 > "$build/ctest.log" 2>&1)
         echo "ctest: exit $?"
         grep -E 'tests passed|\*\*\*|Failed|Not Run' "$build/ctest.log" | head -n 40
+        (cd "$game" && ctest -R '^realms_win98_sdl2_subset$' -V --timeout 60 2>&1) | grep -oE 'steady_clock.*' | head -n 3
+        for exe in realms_win98_sdl2_subset_test realms_quake2_module_test; do
+            [ -f "$game/$exe.exe" ] || continue
+            echo "steady_clock in $exe: $("${cxx%g++}nm" -C "$game/$exe.exe" 2>/dev/null |
+                grep -E 'monotonicNanoseconds|steady_clock::now|gettimeofday' | awk '{print $2, $3, $4}' | paste -sd ',' -)"
+        done
         echo
         echo "Output of the failing tests:"
         failed=$(grep -oE 'Test +#[0-9]+: [A-Za-z0-9_]+ \.+\*\*\*Failed' "$build/ctest.log" | awk '{print $3}' | head -n 8)

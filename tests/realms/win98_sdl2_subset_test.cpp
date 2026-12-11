@@ -6,6 +6,13 @@
 
 #include "Platform98.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -137,6 +144,14 @@ double steadyClockStep() {
 int main() {
     const double step = steadyClockStep();
     std::printf("steady_clock step: %.6f ms\n", step * 1000.0);
+#ifdef _WIN32
+    {
+        LARGE_INTEGER f{}, c{};
+        const BOOL hf = QueryPerformanceFrequency(&f), hc = QueryPerformanceCounter(&c);
+        std::printf("steady_clock: QueryPerformanceFrequency %d %lld, QueryPerformanceCounter %d %lld\n", int(hf),
+                    (long long)f.QuadPart, int(hc), (long long)c.QuadPart);
+    }
+#endif
     CHECK(step > 0.0 && step < 0.002);
 
     // tables
