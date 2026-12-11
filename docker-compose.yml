@@ -26,3 +26,18 @@ services:
       - .:/src
     working_dir: /src
     command: tools/build_windows_x86.sh
+
+  # Windows 95/98/ME (tools/docker/windows-98.Dockerfile): GCC with the
+  # MinGW.org runtime, SDL 1.2 and Wine set to Windows 98. Builds the probe
+  # and the report into ./output (docs/WINDOWS98.md):
+  #   docker compose run --rm windows-98
+  windows-98:
+    build:
+      context: tools/docker
+      dockerfile: windows-98.Dockerfile
+    image: ekron-windows-98
+    platform: linux/amd64
+    volumes:
+      - .:/src
+    working_dir: /src
+    command: tools/build_windows_98.sh

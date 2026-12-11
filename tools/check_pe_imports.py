@@ -16,17 +16,63 @@ are listed but not checked: they are only resolved when called.
 
 Also checked: the PE header's OS and subsystem versions (Windows XP refuses
 a program that asks for 6.0) and that the program is not for another CPU.
+
+--windows 98 has no list of its own: it takes Windows XP's and removes
+every function that KernelEx (the compatibility layer for Windows 98 SE and
+ME) had to add because 98 doesn't have it or only has an empty stub (most of
+the W functions; those load but fail), and only knows the DLLs that come
+with 98 SE.
+KernelEx's lists are downloaded the same way, from a pinned commit.
 """
 
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
 import urllib.request
 
 REACTOS_COMMIT = "ec1f4c06a91f6e20be0b451fcfae4c23710ffdb2"
-RAW_URL = "https://raw.githubusercontent.com/reactos/reactos/{commit}/{path}"
+
+KERNELEX_REPO = "metaxor/KernelEx"
+KERNELEX_COMMIT = "31cdfc3560fc116637ee8ed7be31b12f3aacf5d1"
+
+# DLL -> KernelEx's lists of what it adds to it.
+KERNELEX_LISTS = {
+    "advapi32.dll": ["apilibs/kexbases/Advapi32/_advapi32_apilist.c", "apilibs/kexbasen/advapi32/_advapi32_apilist.c"],
+    "comctl32.dll": ["apilibs/kexbases/comctl32/_comctl32_apilist.c"],
+    "comdlg32.dll": ["apilibs/kexbases/comdlg32/_comdlg32_apilist.c", "apilibs/kexbasen/comdlg32/_comdlg32_apilist.c"],
+    "gdi32.dll": ["apilibs/kexbases/Gdi32/_gdi32_apilist.c", "apilibs/kexbasen/gdi32/_gdi32_apilist.c"],
+    "kernel32.dll": ["apilibs/kexbases/Kernel32/_kernel32_apilist.c", "apilibs/kexbasen/kernel32/_kernel32_apilist.c"],
+    "ole32.dll": ["apilibs/kexbasen/ole32/_ole32_apilist.c"],
+    "shell32.dll": ["apilibs/kexbases/shell32/_shell32_apilist.c", "apilibs/kexbasen/shell32/_shell32_apilist.c"],
+    "user32.dll": ["apilibs/kexbases/User32/_user32_apilist.c", "apilibs/kexbasen/user32/_user32_apilist.c"],
+    "version.dll": ["apilibs/kexbases/version/_version_apilist.c"],
+    "winmm.dll": ["apilibs/kexbasen/winmm/_winmm_apilist.c"],
+    "winspool.drv": ["apilibs/kexbasen/winspool/_winspool_apilist.c"],
+    "ws2_32.dll": ["apilibs/kexbasen/ws2_32/_ws2_32_apilist.c"],
+}
+
+# KernelEx replaces these too (with a _new function), but Windows 98 has them
+# and they work: the W functions that Microsoft documents as working on
+# Windows 95/98/ME without the Layer for Unicode, and A functions that
+# KernelEx only extends.
+ON_98_ANYWAY = {
+    "kernel32.dll": {"MultiByteToWideChar", "WideCharToMultiByte", "lstrlenW", "GetCommandLineW",
+                     "EnumResourceLanguagesW", "EnumResourceNamesW", "EnumResourceTypesW",
+                     "FindResourceW", "FindResourceExW", "MapViewOfFile", "MapViewOfFileEx"},
+    "user32.dll": {"MessageBoxW", "MessageBoxExW", "GetDesktopWindow", "MapVirtualKeyA", "MapVirtualKeyExA"},
+    "gdi32.dll": {"ExtTextOutW", "TextOutW", "GetCharWidthW", "GetTextExtentPointW", "GetTextExtentPoint32W",
+                  "GetTextExtentExPointW", "ExtTextOutA", "EnumFontFamiliesExA"},
+    "ws2_32.dll": {"select"},
+    "shell32.dll": {"SHGetSpecialFolderPathA"},
+}
+
+# The system DLLs of Windows 98 SE that are in SPECS too.
+WIN98_DLLS = {"advapi32.dll", "comctl32.dll", "comdlg32.dll", "gdi32.dll", "imm32.dll", "kernel32.dll",
+              "msvcrt.dll", "ole32.dll", "oleaut32.dll", "opengl32.dll", "shell32.dll", "user32.dll",
+              "version.dll", "winmm.dll", "winspool.drv", "ws2_32.dll", "wsock32.dll"}
 
 # DLL -> its .spec file in the ReactOS tree.
 SPECS = {
@@ -69,8 +115,43 @@ NOT_IN_XP = {
                      "GetProcessIdOfThread", "SetThreadStackGuarantee"},
 }
 
-WINDOWS = {"xp": 0x501, "2003": 0x502, "vista": 0x600, "7": 0x601}
+WINDOWS = {"98": 0x40A, "xp": 0x501, "2003": 0x502, "vista": 0x600, "7": 0x601}
 MACHINES = {0x14C: "i386", 0x8664: "x86_64", 0xAA64: "arm64", 0x1C4: "arm"}
+
+
+def download(repo, commit, path, local):
+    if os.path.exists(local):
+        return
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    url = "https://raw.githubusercontent.com/%s/%s/%s" % (repo, commit, path)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            data = r.read()
+    except OSError:
+        # Where raw.githubusercontent.com is blocked, the GitHub CLI may still work.
+        data = subprocess.run(["gh", "api", "repos/%s/contents/%s?ref=%s" % (repo, path, commit),
+                               "-H", "Accept: application/vnd.github.raw"],
+                              check=True, capture_output=True).stdout
+    with open(local + ".part", "wb") as f:
+        f.write(data)
+    os.replace(local + ".part", local)
+
+
+def kernelex_missing(spec_dir, dll):
+    """Functions of that DLL that Windows 98 doesn't have or only stubs.
+
+    KernelEx's API lists have lines like DECL_API("CreateFileW", CreateFileW_new):
+    _new and _stub are functions it adds or that 98 only has as a stub. The
+    other suffixes (_fix, _NEW, _nothunk, ...) wrap functions 98 has."""
+    names = set()
+    for path in KERNELEX_LISTS.get(dll, []):
+        local = os.path.join(spec_dir, "kernelex-" + KERNELEX_COMMIT[:12], path.replace("/", "_"))
+        download(KERNELEX_REPO, KERNELEX_COMMIT, path, local)
+        with open(local, encoding="latin-1") as f:
+            for name, impl in re.findall(r'DECL_API\("([A-Za-z_][A-Za-z0-9_]*)",\s*([A-Za-z0-9_]+)\)', f.read()):
+                if impl.endswith(("_new", "_stub")):
+                    names.add(name)
+    return names - ON_98_ANYWAY.get(dll, set())
 
 
 def fetch_specs(spec_dir, dlls):
@@ -80,20 +161,7 @@ def fetch_specs(spec_dir, dlls):
         if dll not in SPECS:
             continue
         local = os.path.join(spec_dir, REACTOS_COMMIT[:12], os.path.basename(SPECS[dll]))
-        if not os.path.exists(local):
-            os.makedirs(os.path.dirname(local), exist_ok=True)
-            url = RAW_URL.format(commit=REACTOS_COMMIT, path=SPECS[dll])
-            try:
-                with urllib.request.urlopen(url, timeout=60) as r:
-                    data = r.read()
-            except OSError:
-                # Where raw.githubusercontent.com is blocked, the GitHub CLI may still work.
-                data = subprocess.run(["gh", "api", "repos/reactos/reactos/contents/%s?ref=%s" % (SPECS[dll], REACTOS_COMMIT),
-                                       "-H", "Accept: application/vnd.github.raw"],
-                                      check=True, capture_output=True).stdout
-            with open(local + ".part", "wb") as f:
-                f.write(data)
-            os.replace(local + ".part", local)
+        download("reactos/reactos", REACTOS_COMMIT, SPECS[dll], local)
         paths[dll] = local
     return paths
 
@@ -237,12 +305,24 @@ def main():
     ap.add_argument("--spec-dir", default=os.path.join(os.path.expanduser("~"), ".cache", "ekron-reactos-specs"))
     ap.add_argument("--allow-dll", action="append", default=[],
                     help="a DLL that ships next to the program (checked as a file of its own)")
+    ap.add_argument("--allow-import", action="append", default=[], metavar="DLL:FUNCTION",
+                    help="an import the target Windows has as a stub only, which the program "
+                         "doesn't call there (for example a W function it only calls on NT)")
     args = ap.parse_args()
     target = WINDOWS[args.windows]
 
     shipped = {os.path.basename(f).lower() for f in args.files} | {d.lower() for d in args.allow_dll}
+    allowed = set()
+    for spec in args.allow_import:
+        dll, _, func = spec.partition(":")
+        if not func:
+            ap.error("--allow-import wants DLL:FUNCTION, not %r" % spec)
+        allowed.add((dll.lower(), func))
     files = [(f, PE(f)) for f in args.files]
     dlls = {name.lower() for _, pe in files for name, _ in pe.imports()}
+    win98 = target < 0x500
+    if win98:
+        dlls &= WIN98_DLLS
     specs = fetch_specs(args.spec_dir, dlls)
     cache = {}
     failures = 0
@@ -259,19 +339,24 @@ def main():
             count += len(funcs)
             if key in shipped:
                 continue
-            if key not in specs:
+            if key not in specs or (win98 and key not in WIN98_DLLS):
                 problems.append("%s: not a DLL this check knows on Windows %s" % (dll, args.windows))
                 continue
             if (key, cpu) not in cache:
-                cache[(key, cpu)] = parse_spec(specs[key], target, cpu)
+                # Windows 98: XP's list less what it is missing.
+                names, ordinals = parse_spec(specs[key], 0x501 if win98 else target, cpu)
+                if win98:
+                    names = names - kernelex_missing(args.spec_dir, key)
+                    ordinals = set()  # ordinals differ between 98 and NT
+                cache[(key, cpu)] = names, ordinals
             names, ordinals = cache[(key, cpu)]
-            if target < 0x502:
+            if target < 0x502:  # also Windows 98
                 names = names - NOT_IN_XP.get(key, set())
             for kind, f in funcs:
                 if kind == "#":
                     if f not in ordinals:
                         problems.append("%s: ordinal %d" % (dll, f))
-                elif f not in names:
+                elif f not in names and (key, f) not in allowed:
                     problems.append("%s: %s" % (dll, f))
         delayed = pe.delay_imports()
         print("%s: %s, %d imports from %d DLLs%s" % (

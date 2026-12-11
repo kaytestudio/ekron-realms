@@ -24,8 +24,11 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # refuses programs that ask for 6.0. SSE2 floating point keeps the results
 # the same as the 64-bit builds' (and the tests' tolerances) instead of x87.
 # tools/check_pe_imports.py checks the imports of what is built.
+# EKRON_WINDOWS_98 comes from cmake/toolchains/i686-pc-mingw32.cmake (the
+# MinGW.org compiler, docs/WINDOWS98.md); the port isn't finished.
+option(EKRON_WINDOWS_98 "Build for Windows 95/98/ME with the MinGW.org compiler (unfinished)" OFF)
 set(EKRON_WINDOWS_XP_DEFAULT OFF)
-if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+if(MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT EKRON_WINDOWS_98)
     set(EKRON_WINDOWS_XP_DEFAULT ON)
 endif()
 option(EKRON_WINDOWS_XP "Build 32-bit Windows binaries for Windows XP SP3, Vista and later" ${EKRON_WINDOWS_XP_DEFAULT})
@@ -41,6 +44,16 @@ if(EKRON_WINDOWS_XP)
         LINKER:--major-os-version,5 LINKER:--minor-os-version,1
         LINKER:--major-subsystem-version,5 LINKER:--minor-subsystem-version,1)
     message(STATUS "Windows target: XP SP3 and later (_WIN32_WINNT 0x0501)")
+endif()
+if(EKRON_WINDOWS_98)
+    if(EKRON_WINDOWS_XP)
+        message(FATAL_ERROR "EKRON_WINDOWS_98 and EKRON_WINDOWS_XP exclude each other")
+    endif()
+    # Windows 98 loads PE files marked up to 4.10; MinGW.org's default is 4.0.
+    add_link_options(
+        LINKER:--major-os-version,4 LINKER:--minor-os-version,0
+        LINKER:--major-subsystem-version,4 LINKER:--minor-subsystem-version,0)
+    message(STATUS "Windows target: 95/98/ME (_WIN32_WINDOWS 0x0410)")
 endif()
 if(MINGW AND CMAKE_CROSSCOMPILING)
     # Cross builds run their tests under Wine from the build tree: link the

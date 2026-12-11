@@ -23,6 +23,8 @@ on:
       - 'sys/android/app/src/main/assets/**'
       - 'tools/docker/**'
       - 'tools/build_windows_x86.sh'
+      - 'tools/build_windows_98.sh'
+      - 'tools/win98/**'
       - 'tools/check_pe_imports.py'
       - '.github/workflows/desktop-windows.yml'
   pull_request:
@@ -42,6 +44,8 @@ on:
       - 'sys/android/app/src/main/assets/**'
       - 'tools/docker/**'
       - 'tools/build_windows_x86.sh'
+      - 'tools/build_windows_98.sh'
+      - 'tools/win98/**'
       - 'tools/check_pe_imports.py'
       - '.github/workflows/desktop-windows.yml'
 
@@ -262,6 +266,19 @@ jobs:
           ls "$APP"
           for f in ekron-realms.exe SDL2.dll realms_core.dll realms_game.dll; do test -f "$APP/$f"; done
           python3 tools/check_pe_imports.py --windows xp "$APP"/*.exe "$APP"/*.dll
+
+      # Report only: what the XP package still needs that Windows 98 lacks
+      # (docs/WINDOWS98.md). SDL2.dll is replaced by SDL 1.2 there.
+      - name: Imports missing on Windows 98 (report)
+        run: |
+          APP="$(ls -d /tmp/pkg/ekron-realms-*-windows-x86)"
+          python3 tools/check_pe_imports.py --windows 98 "$APP"/*.exe "$APP"/*.dll | tee /tmp/win98-gap.txt || true
+          for f in "$APP"/*.exe "$APP"/*.dll; do
+            b="$(basename "$f")"
+            n="$(grep -c "missing on Windows 98: $b:" /tmp/win98-gap.txt || true)"
+            fns="$(grep "missing on Windows 98: $b:" /tmp/win98-gap.txt | sed 's/.*: \([^:]*: [^:]*\)$/\1/' | head -n 40 | paste -sd ' ' -)"
+            echo "::notice::[win98 gap] $b: $n missing. $fns"
+          done
 
       - name: Upload Windows x86 package
         uses: actions/upload-artifact@v7
@@ -654,3 +671,72 @@ jobs:
             }
             exit 1
           }
+
+  # Windows 95/98/ME: the 9x compiler (GCC with the MinGW.org runtime) and
+  # SDL 1.2 built in a container, a probe program checked for Windows 98
+  # and run under Wine, and a report of what the game still needs.
+  windows-98-probe:
+    name: Windows 98 toolchain and probe
+    # not part of a release (release.yml) until there is a Windows 98 game
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          clean: true
+          fetch-depth: 1
+          submodules: false
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the container (GCC for Windows 9x, SDL 1.2, Free Pascal, Wine)
+        uses: docker/build-push-action@v7
+        with:
+          context: tools/docker
+          file: tools/docker/windows-98.Dockerfile
+          platforms: linux/amd64
+          tags: ekron-windows-98
+          load: true
+          cache-from: type=gha,scope=windows-98
+          cache-to: type=gha,mode=max,scope=windows-98
+
+      # Docker build logs are not in the annotations: build the compiler
+      # again in a plain container to show why it failed.
+      - name: Show why the compiler or SDL 1.2 failed
+        if: failure()
+        run: |
+          docker run --rm --platform linux/amd64 -v "$PWD/tools/docker:/d" ubuntu:24.04 sh -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              ca-certificates curl xz-utils make gcc g++ gawk autoconf automake libgmp-dev libmpfr-dev libmpc-dev texinfo bison flex > /dev/null &&
+              sh /d/build_mingw98.sh && PATH=/opt/mingw98/bin:$PATH sh /d/build_sdl12.sh' > /tmp/tc.log 2>&1 && exit 0
+          grep -nE 'Error|error:|make.*\*\*\*|configure: error' /tmp/tc.log | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::error::[mingw98] $g"; done
+          tail -n 30 /tmp/tc.log | paste -d '|' - - - - - - | while IFS= read -r g; do echo "::error::[mingw98 tail] $g"; done
+          exit 1
+
+      - name: Build and run the probe, report on the game
+        run: |
+          set +e -uo pipefail
+          docker run --rm -v "$PWD:/src" ekron-windows-98 tools/build_windows_98.sh 2>&1 | tee /tmp/build.log
+          rc=${PIPESTATUS[0]}
+          grep -E 'missing on Windows|FAIL|error:|Error' /tmp/build.log | grep -v '^Compile errors' | head -n 40 |
+            paste -d '|' - - - - | while IFS= read -r g; do echo "::warning::[windows-98] $g"; done
+          if [ "$rc" != 0 ]; then
+            tail -n 40 /tmp/build.log | cut -c1-400 | paste -d '|' - - - - - - - - | while IFS= read -r g; do echo "::error::[windows-98 tail] $g"; done
+          fi
+          if [ -f output/windows98-report.txt ]; then
+            sed -n '1,4p;/^Targets that failed/p' output/windows98-report.txt | paste -sd '|' - | sed 's/^/::notice::[windows-98 report] /'
+            grep -E 'error:' output/windows98-report.txt | head -n 30 | paste -d '|' - - - | while IFS= read -r g; do echo "::notice::[windows-98 report] $g"; done
+          fi
+          exit "$rc"
+
+      - name: Upload the probe and the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ekron-realms-windows98-probe
+          path: |
+            output/ekron-realms-*-windows98-probe.zip
+            output/windows98-report.txt
+          if-no-files-found: warn
