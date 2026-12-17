@@ -5,6 +5,7 @@
 #include "realms/GraphicsQuality.h"
 #include "realms/SandboxBoot.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -24,6 +25,11 @@ int gChecks = 0;
     } while (0)
 
 bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
+// x87 (the Windows 98 build) keeps extra precision, so two equal-looking
+// computations can differ in the last bits
+bool near3(const std::array<float, 3> &a, const std::array<float, 3> &b) {
+    return near(a[0], b[0], 1e-5f) && near(a[1], b[1], 1e-5f) && near(a[2], b[2], 1e-5f);
+}
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 
 } // namespace
@@ -73,7 +79,7 @@ int main() {
         CHECK(cool[2] > cool[1] && cool[2] > cool[0]);
         const auto half = gradeColor(grey, 0.5f);
         CHECK(near(half[0], (grey[0] + warm[0]) * 0.5f) && near(half[2], (grey[2] + warm[2]) * 0.5f));
-        CHECK(gradeColor(grey, 7.0f) == warm);
+        CHECK(near3(gradeColor(grey, 7.0f), warm));
         const auto red = gradeColor({0.6f, 0.2f, 0.1f}, 1.0f); // more saturated
         CHECK(red[0] - red[2] > 0.6f - 0.1f);
         bool inside = true;
