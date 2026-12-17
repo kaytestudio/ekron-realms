@@ -95,6 +95,14 @@ typedef struct
     simd_float4 borderSize; // x = borderU, y = borderV
 } SandboxPipUniforms;
 
+// r_quality's post pass (realms/GraphicsQuality.h)
+typedef struct
+{
+    simd_float4 viewRect; // the viewport in drawable pixels: x, y (top-left), width, height
+    simd_float4 params;   // x = r_exposure * kFilmicExposureBias, y = r_grade, z = r_vignette,
+                          // w = realms::gammaExponent(vid_gamma)
+} SandboxPostUniforms;
+
 #ifndef __METAL_VERSION__
 #include <TargetConditionals.h>
 #if defined(__OBJC__) && TARGET_OS_IOS

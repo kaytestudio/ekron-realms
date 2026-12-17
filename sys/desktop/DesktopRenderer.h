@@ -4,6 +4,7 @@
 #include "DesktopFont.h"
 #include "GltfScene.h"
 #include "MeshGeometry.h"
+#include "realms/GraphicsQuality.h"
 #include "realms/ViewFov.h"
 #include "realms/ViewSize.h"
 #define STBI_NO_STDIO
@@ -247,7 +248,19 @@ public:
 
     // Brightness of the 3D passes: the exponent of realms::gammaExponent(vid_gamma),
     // applied to the world, models, sky and particles (1 = as drawn).
-    void setGamma(float exponent) { gamma_ = std::isfinite(exponent) && exponent > 0.0f ? exponent : 1.0f; }
+    void setGamma(float exponent) {
+        displayGamma_ = std::isfinite(exponent) && exponent > 0.0f ? exponent : 1.0f;
+        gamma_ = displayGamma_;
+    }
+
+    // The post-process pass (realms/GraphicsQuality.h, r_quality): with hdr,
+    // renderMainWorld and renderMapWorld draw the view into a half-float
+    // target in linear light and tone-map it onto the screen. Not on OpenGL
+    // 1.x, and off when the GPU can't render to half floats.
+    void setPostProcess(const realms::PostProcess &post) { post_ = post; }
+    // false once the half-float target turned out not to work (OpenGL ES 3.0
+    // without EXT_color_buffer_half_float)
+    bool hdrSupported() const { return !gl1_ && postProg_ != 0 && !hdrBroken_; }
 
     // 2D UI layer (coordinates in logical window pixels [0..winW] x [0..winH], top-left origin)
     void beginUi(int logicalW, int logicalH);
@@ -264,7 +277,8 @@ public:
 private:
     // The 3D passes' focal length: the sandbox's, or map mode's from the fov.
     float focal_ = realms::kSandboxFocalLength;
-    float gamma_ = 1.0f;
+    float gamma_ = 1.0f;        // what the scene shaders get as uGamma this pass
+    float displayGamma_ = 1.0f; // vid_gamma's exponent
 
     struct UiVertex {
         float x, y;
@@ -396,6 +410,23 @@ private:
     GLuint monitorColorTex_ = 0;
     GLuint monitorDepthRbo_ = 0;
     bool monitorReady_ = false;
+
+    // the half-float scene target, the size of the drawable
+    realms::PostProcess post_;
+    GLuint postProg_ = 0;
+    GLuint hdrFbo_ = 0;
+    GLuint hdrColorTex_ = 0;
+    GLuint hdrDepthRbo_ = 0;
+    int hdrW_ = 0, hdrH_ = 0;
+    bool hdrBroken_ = false;
+    // Binds the target when the post pass is on and works (resized to the
+    // drawable as needed) and switches the scene shaders to linear output;
+    // otherwise the screen and false.
+    bool beginHdr(ekron::gl::Api &gl, int drawableW, int drawableH);
+    void releaseHdr(ekron::gl::Api &gl);
+    // The post pass: the target onto the screen, within the view (GL's
+    // bottom-left origin); leaves the screen bound.
+    void resolveHdr(ekron::gl::Api &gl, int viewX, int viewY, int viewW, int viewH);
 
     int uiLogicalW_ = 1280;
     int uiLogicalH_ = 720;

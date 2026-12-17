@@ -2,6 +2,7 @@
 
 #include "realms/GameDemo.h"
 #include "realms/GameSave.h"
+#include "realms/GraphicsQuality.h"
 #include "realms/SandboxBoot.h"
 #include "realms/ViewSize.h"
 
@@ -66,6 +67,9 @@ void registerSharedCvars(Engine &engine, const std::string &platform) {
     // Brightness of the 3D view (realms/ViewGamma.h), as in Yamagi Quake II:
     // higher is brighter, 0.1 .. 2.0. 1 leaves the view as it is.
     engine.registerCvar("vid_gamma", "1", REALMS_CVAR_ARCHIVE);
+    // r_quality and the post-process pass (realms/GraphicsQuality.h): low on
+    // the handhelds, high elsewhere; r_hdr, r_exposure, r_grade, r_vignette.
+    registerGraphicsCvars(engine, platform);
     // Yamagi Quake II's cl_kickangles (map mode): 0 drops the view kicks (weapon
     // recoil, hits, falls, the run and bob tilt). Archived here, not a cheat
     // as in yquake2: it is there for players who get motion sick.

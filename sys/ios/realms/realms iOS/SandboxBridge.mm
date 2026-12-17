@@ -34,6 +34,7 @@
 #include "realms/GameNetClient.h"
 #include "realms/GameServer.h"
 #include "realms/GameView.h"
+#include "realms/GraphicsQuality.h"
 #include "realms/SandboxBoot.h"
 #include "realms/ViewFov.h"
 #include "realms/ViewGamma.h"
@@ -1238,6 +1239,17 @@ void IosSoundStart(const std::string &bundleRoot, realms::Engine &engine) {
 
 } // namespace
 
+// The pipelines that draw the 3D view, built twice: for the drawable's
+// format, and for the half-float target of r_quality's post pass.
+struct ScenePipelines {
+    id<MTLRenderPipelineState> sky, sandboxOpaque, sandboxBlended, modelOpaque, modelBlended;
+    id<MTLRenderPipelineState> quakeMap, quakeMapBlended, quakeEntityOpaque, quakeEntityBlended, quakeEffect;
+    bool complete() const {
+        return sky && sandboxOpaque && sandboxBlended && modelOpaque && modelBlended && quakeMap && quakeMapBlended &&
+               quakeEntityOpaque && quakeEntityBlended && quakeEffect;
+    }
+};
+
 @implementation SandboxBridge {
     id<MTLDevice> device_;
     id<MTLCommandQueue> commandQueue_;
@@ -1256,6 +1268,14 @@ void IosSoundStart(const std::string &bundleRoot, realms::Engine &engine) {
     id<MTLRenderPipelineState> quakeEntityOpaquePipeline_;
     id<MTLRenderPipelineState> quakeEntityBlendedPipeline_;
     id<MTLRenderPipelineState> quakeEffectPipeline_;
+    // r_quality's post pass (realms/GraphicsQuality.h): the scene pipelines
+    // above are ldrScene_'s or, drawing into hdrColorTexture_, hdrScene_'s
+    ScenePipelines ldrScene_;
+    ScenePipelines hdrScene_;
+    id<MTLRenderPipelineState> postPipeline_;
+    id<MTLTexture> hdrColorTexture_;
+    bool hdrSupported_;
+    float sceneGamma_; // the scene shaders' brightness exponent this pass
 
     id<MTLDepthStencilState> skyDepthState_;
     id<MTLDepthStencilState> depthWriteState_;
@@ -1616,7 +1636,8 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
         return NO;
     }
 
-    auto makePipeline = [&](NSString *vsName, NSString *fsName, BOOL blended, BOOL hasDepth) -> id<MTLRenderPipelineState> {
+    auto makePipeline = [&](NSString *vsName, NSString *fsName, BOOL blended, BOOL hasDepth,
+                            MTLPixelFormat colorFormat) -> id<MTLRenderPipelineState> {
         id<MTLFunction> vs = [library newFunctionWithName:vsName];
         id<MTLFunction> fs = [library newFunctionWithName:fsName];
         if (!vs || !fs) {
@@ -1627,7 +1648,7 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
         desc.rasterSampleCount = view.sampleCount;
         desc.vertexFunction = vs;
         desc.fragmentFunction = fs;
-        desc.colorAttachments[0].pixelFormat = view.colorPixelFormat;
+        desc.colorAttachments[0].pixelFormat = colorFormat;
         if (blended) {
             desc.colorAttachments[0].blendingEnabled = YES;
             desc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
@@ -1647,23 +1668,96 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
         return state;
     };
 
-    skyPipeline_ = makePipeline(@"skyVertex", @"skyFragment", NO, YES);
-    sandboxOpaquePipeline_ = makePipeline(@"sandboxVertex", @"sandboxFragment", NO, YES);
-    sandboxBlendedPipeline_ = makePipeline(@"sandboxVertex", @"sandboxFragment", YES, YES);
-    modelOpaquePipeline_ = makePipeline(@"modelVertex", @"sandboxFragment", NO, YES);
-    modelBlendedPipeline_ = makePipeline(@"modelVertex", @"sandboxFragment", YES, YES);
-    pipPipeline_ = makePipeline(@"pipVertex", @"pipFragment", NO, YES);
-    polyBlendPipeline_ = makePipeline(@"skyVertex", @"polyBlendFragment", YES, YES);
-    hudPipeline_ = makePipeline(@"skyVertex", @"hudFragment", YES, YES);
-    quakeMapPipeline_ = makePipeline(@"quakeMapVertex", @"quakeMapFragment", NO, YES);
-    quakeMapBlendedPipeline_ = makePipeline(@"quakeMapVertex", @"quakeMapFragment", YES, YES);
-    quakeEntityOpaquePipeline_ = makePipeline(@"modelVertex", @"quakeMapFragment", NO, YES);
-    quakeEntityBlendedPipeline_ = makePipeline(@"modelVertex", @"quakeMapFragment", YES, YES);
-    quakeEffectPipeline_ = makePipeline(@"quakeEffectVertex", @"quakeEffectFragment", YES, YES);
+    auto makeScene = [&](MTLPixelFormat color) {
+        ScenePipelines p;
+        p.sky = makePipeline(@"skyVertex", @"skyFragment", NO, YES, color);
+        p.sandboxOpaque = makePipeline(@"sandboxVertex", @"sandboxFragment", NO, YES, color);
+        p.sandboxBlended = makePipeline(@"sandboxVertex", @"sandboxFragment", YES, YES, color);
+        p.modelOpaque = makePipeline(@"modelVertex", @"sandboxFragment", NO, YES, color);
+        p.modelBlended = makePipeline(@"modelVertex", @"sandboxFragment", YES, YES, color);
+        p.quakeMap = makePipeline(@"quakeMapVertex", @"quakeMapFragment", NO, YES, color);
+        p.quakeMapBlended = makePipeline(@"quakeMapVertex", @"quakeMapFragment", YES, YES, color);
+        p.quakeEntityOpaque = makePipeline(@"modelVertex", @"quakeMapFragment", NO, YES, color);
+        p.quakeEntityBlended = makePipeline(@"modelVertex", @"quakeMapFragment", YES, YES, color);
+        p.quakeEffect = makePipeline(@"quakeEffectVertex", @"quakeEffectFragment", YES, YES, color);
+        return p;
+    };
+    ldrScene_ = makeScene(view.colorPixelFormat);
+    [self useScenePipelines:ldrScene_];
+    pipPipeline_ = makePipeline(@"pipVertex", @"pipFragment", NO, YES, view.colorPixelFormat);
+    polyBlendPipeline_ = makePipeline(@"skyVertex", @"polyBlendFragment", YES, YES, view.colorPixelFormat);
+    hudPipeline_ = makePipeline(@"skyVertex", @"hudFragment", YES, YES, view.colorPixelFormat);
+    // r_quality's post pass; without it the view is drawn as before
+    postPipeline_ = makePipeline(@"skyVertex", @"postFragment", NO, YES, view.colorPixelFormat);
+    if (postPipeline_) hdrScene_ = makeScene(MTLPixelFormatRGBA16Float);
+    hdrSupported_ = postPipeline_ && hdrScene_.complete();
 
     return skyPipeline_ && sandboxOpaquePipeline_ && sandboxBlendedPipeline_ &&
            modelOpaquePipeline_ && modelBlendedPipeline_ && pipPipeline_ &&
            quakeMapPipeline_ && quakeMapBlendedPipeline_ && quakeEntityOpaquePipeline_ && quakeEntityBlendedPipeline_ && quakeEffectPipeline_;
+}
+
+- (void)useScenePipelines:(const ScenePipelines &)p {
+    skyPipeline_ = p.sky;
+    sandboxOpaquePipeline_ = p.sandboxOpaque;
+    sandboxBlendedPipeline_ = p.sandboxBlended;
+    modelOpaquePipeline_ = p.modelOpaque;
+    modelBlendedPipeline_ = p.modelBlended;
+    quakeMapPipeline_ = p.quakeMap;
+    quakeMapBlendedPipeline_ = p.quakeMapBlended;
+    quakeEntityOpaquePipeline_ = p.quakeEntityOpaque;
+    quakeEntityBlendedPipeline_ = p.quakeEntityBlended;
+    quakeEffectPipeline_ = p.quakeEffect;
+}
+
+// r_quality (realms/GraphicsQuality.h): picks the scene pipelines and the
+// scene shaders' brightness for this frame. With the post pass the view is
+// drawn into hdrColorTexture_ (the drawable's size) in linear light.
+- (BOOL)beginScene:(const realms::PostProcess &)post drawable:(id<CAMetalDrawable>)drawable gamma:(float)displayGamma {
+    BOOL hdr = post.hdr && hdrSupported_;
+    if (hdr) {
+        const NSUInteger w = drawable.texture.width, h = drawable.texture.height;
+        if (!hdrColorTexture_ || hdrColorTexture_.width != w || hdrColorTexture_.height != h) {
+            MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                            width:w
+                                                                                           height:h
+                                                                                        mipmapped:NO];
+            desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            desc.storageMode = MTLStorageModePrivate;
+            hdrColorTexture_ = [device_ newTextureWithDescriptor:desc];
+        }
+        hdr = hdrColorTexture_ != nil;
+    }
+    [self useScenePipelines:(hdr ? hdrScene_ : ldrScene_)];
+    sceneGamma_ = hdr ? realms::kLinearSceneGamma : displayGamma;
+    return hdr;
+}
+
+// A pass descriptor that draws into hdrColorTexture_ with the view's depth.
+- (MTLRenderPassDescriptor *)hdrPassWithDepth:(id<MTLTexture>)depth {
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = hdrColorTexture_;
+    pass.depthAttachment.texture = depth;
+    return pass;
+}
+
+// The post pass: hdrColorTexture_ onto the encoder's target within viewport.
+- (void)encodePost:(id<MTLRenderCommandEncoder>)encoder
+              post:(const realms::PostProcess &)post
+          viewport:(MTLViewport)viewport
+             gamma:(float)displayGamma {
+    SandboxPostUniforms uniforms{};
+    uniforms.viewRect = simd_make_float4(float(viewport.originX), float(viewport.originY), float(viewport.width),
+                                         float(viewport.height));
+    uniforms.params = simd_make_float4(post.exposure * realms::kFilmicExposureBias, post.grade, post.vignette,
+                                       displayGamma);
+    [encoder setViewport:viewport];
+    [encoder setRenderPipelineState:postPipeline_];
+    [encoder setDepthStencilState:skyDepthState_];
+    [encoder setCullMode:MTLCullModeNone];
+    [encoder setFragmentTexture:hdrColorTexture_ atIndex:0];
+    [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 }
 
 - (void)buildDepthAndSamplers {
@@ -2338,8 +2432,9 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
     [encoder setCullMode:MTLCullModeNone];
     [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
 
-    // Brightness of the 3D view (realms/ViewGamma.h)
-    const float gamma = realms::gammaExponent([self realms].cvarFloat("vid_gamma", 1.0f));
+    // Brightness of the 3D view (realms/ViewGamma.h), or linear output into
+    // the post pass's target (beginScene:)
+    const float gamma = sceneGamma_;
 
     // Sky pass
     SandboxSkyUniforms sky{};
@@ -2429,6 +2524,30 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
             }
         }
     }
+}
+
+// The drone feed's monitor over the view (the FPV remote's screen).
+- (void)encodeMonitorPip:(id<MTLRenderCommandEncoder>)encoder drawSize:(CGSize)drawSize {
+    const float w = float(drawSize.width);
+    const float h = float(drawSize.height);
+    const float monW = std::max(32.0f, std::min(w * 0.22f, h * 0.46f));
+    const float monH = monW * (9.0f / 16.0f);
+    const float pad = std::max(3.0f, monW * 0.018f);
+    const float totalW = monW + 2.0f * pad;
+    const float totalH = monH + 2.0f * pad;
+    const float bottomY = h * 0.20f;
+    const float centerY = -1.0f + 2.0f * ((bottomY + totalH * 0.5f) / h);
+
+    SandboxPipUniforms pip{};
+    pip.rectNdc = simd_make_float4(0.0f, centerY, totalW / w, totalH / h);
+    pip.borderSize = simd_make_float4(pad / totalW, pad / totalH, 0.0f, 0.0f);
+
+    [encoder setRenderPipelineState:pipPipeline_];
+    [encoder setDepthStencilState:skyDepthState_];
+    [encoder setVertexBytes:&pip length:sizeof(pip) atIndex:0];
+    [encoder setFragmentBytes:&pip length:sizeof(pip) atIndex:0];
+    [encoder setFragmentTexture:monitorColorTexture_ atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
 }
 
 #pragma mark - MTKViewDelegate
@@ -2753,6 +2872,14 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
                                    monitorColorTexture_ != nil &&
                                    monitorDepthTexture_ != nil;
 
+    // r_quality (realms/GraphicsQuality.h): the drone feed is an 8-bit
+    // texture in display colours as before; the main view goes into the
+    // half-float target in linear light and the post pass draws it.
+    const float displayGamma = realms::gammaExponent([self realms].cvarFloat("vid_gamma", 1.0f));
+    const realms::PostProcess post = realms::postProcessFromCvars([self realms], hdrSupported_);
+    [self useScenePipelines:ldrScene_];
+    sceneGamma_ = displayGamma;
+
     // 1. Offscreen drone camera feed pass for the controller's live monitor
     if (showRemoteMonitor) {
         MTLRenderPassDescriptor *monPass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -2781,14 +2908,16 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
 
     // 2. Main 3D world pass
     const float mainAspect = float(drawSize.width / drawSize.height);
-    mainPassDesc.colorAttachments[0].loadAction = MTLLoadActionClear;
-    mainPassDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
-    mainPassDesc.colorAttachments[0].clearColor = MTLClearColorMake(0.56, 0.61, 0.63, 1.0);
-    mainPassDesc.depthAttachment.loadAction = MTLLoadActionClear;
-    mainPassDesc.depthAttachment.storeAction = MTLStoreActionDontCare;
-    mainPassDesc.depthAttachment.clearDepth = 1.0;
+    const BOOL hdr = [self beginScene:post drawable:drawable gamma:displayGamma];
+    MTLRenderPassDescriptor *scenePass = hdr ? [self hdrPassWithDepth:mainPassDesc.depthAttachment.texture] : mainPassDesc;
+    scenePass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    scenePass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    scenePass.colorAttachments[0].clearColor = MTLClearColorMake(0.56, 0.61, 0.63, 1.0);
+    scenePass.depthAttachment.loadAction = MTLLoadActionClear;
+    scenePass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    scenePass.depthAttachment.clearDepth = 1.0;
 
-    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:mainPassDesc];
+    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:scenePass];
     if (encoder) {
         [self encodeWorldView:encoder
                   worldBuffer:worldBuf
@@ -2883,16 +3012,17 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
         [encoder endEncoding];
     }
 
-    // 3. Viewmodel & live FPV monitor overlay pass (depth cleared so controller never clips into walls)
+    // 3. Viewmodel & live FPV monitor overlay pass (depth cleared so controller never clips into walls);
+    // with the post pass the viewmodel goes into the target and the monitor after the post pass
     const BOOL showRemoteViewmodel = gameplayReady_ &&
                                      tools_.tool == sandbox::HandTool::DRONE_REMOTE &&
                                      remoteModel_.ready() &&
                                      !drone_.piloting() &&
                                      seatedCar_ < 0;
 
-    if (showRemoteViewmodel || showRemoteMonitor) {
+    if (showRemoteViewmodel || (showRemoteMonitor && !hdr)) {
         MTLRenderPassDescriptor *overlayPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        overlayPass.colorAttachments[0].texture = drawable.texture;
+        overlayPass.colorAttachments[0].texture = hdr ? hdrColorTexture_ : drawable.texture;
         overlayPass.colorAttachments[0].loadAction = MTLLoadActionLoad;
         overlayPass.colorAttachments[0].storeAction = MTLStoreActionStore;
         overlayPass.depthAttachment.texture = mainPassDesc.depthAttachment.texture;
@@ -2909,8 +3039,7 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
                 SandboxSceneUniforms vmScene{};
                 vmScene.eyeAspect = simd_make_float4(0.0f, 0.0f, 0.0f, mainAspect);
                 vmScene.anglesRoll = simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-                vmScene.lightDirection = simd_make_float4(
-                    -0.45f, -1.0f, -0.25f, realms::gammaExponent([self realms].cvarFloat("vid_gamma", 1.0f)));
+                vmScene.lightDirection = simd_make_float4(-0.45f, -1.0f, -0.25f, sceneGamma_);
                 vmScene.lightColor = simd_make_float4(0.55f, 0.52f, 0.48f, 0.0f);
                 vmScene.ambientColor = simd_make_float4(0.55f, 0.59f, 0.65f, 0.0f);
                 vmScene.flags = simd_make_int4(texturesReady_ ? 1 : 0, 0, 0, 0);
@@ -2943,30 +3072,28 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
                                   false);
             }
 
-            if (showRemoteMonitor) {
-                const float w = float(drawSize.width);
-                const float h = float(drawSize.height);
-                const float monW = std::max(32.0f, std::min(w * 0.22f, h * 0.46f));
-                const float monH = monW * (9.0f / 16.0f);
-                const float pad = std::max(3.0f, monW * 0.018f);
-                const float totalW = monW + 2.0f * pad;
-                const float totalH = monH + 2.0f * pad;
-                const float bottomY = h * 0.20f;
-                const float centerY = -1.0f + 2.0f * ((bottomY + totalH * 0.5f) / h);
-
-                SandboxPipUniforms pip{};
-                pip.rectNdc = simd_make_float4(0.0f, centerY, totalW / w, totalH / h);
-                pip.borderSize = simd_make_float4(pad / totalW, pad / totalH, 0.0f, 0.0f);
-
-                [overlayEnc setRenderPipelineState:pipPipeline_];
-                [overlayEnc setDepthStencilState:skyDepthState_];
-                [overlayEnc setVertexBytes:&pip length:sizeof(pip) atIndex:0];
-                [overlayEnc setFragmentBytes:&pip length:sizeof(pip) atIndex:0];
-                [overlayEnc setFragmentTexture:monitorColorTexture_ atIndex:0];
-                [overlayEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
-            }
+            if (showRemoteMonitor && !hdr) [self encodeMonitorPip:overlayEnc drawSize:drawSize];
 
             [overlayEnc endEncoding];
+        }
+    }
+
+    // 4. The post pass onto the drawable, then the monitor
+    if (hdr) {
+        MTLRenderPassDescriptor *postPass = [MTLRenderPassDescriptor renderPassDescriptor];
+        postPass.colorAttachments[0].texture = drawable.texture;
+        postPass.colorAttachments[0].loadAction = MTLLoadActionDontCare; // all of it drawn
+        postPass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        postPass.depthAttachment.texture = mainPassDesc.depthAttachment.texture;
+        postPass.depthAttachment.loadAction = MTLLoadActionClear;
+        postPass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        postPass.depthAttachment.clearDepth = 1.0;
+        id<MTLRenderCommandEncoder> postEnc = [commandBuffer renderCommandEncoderWithDescriptor:postPass];
+        if (postEnc) {
+            const MTLViewport screen = {0.0, 0.0, drawSize.width, drawSize.height, 0.0, 1.0};
+            [self encodePost:postEnc post:post viewport:screen gamma:displayGamma];
+            if (showRemoteMonitor) [self encodeMonitorPip:postEnc drawSize:drawSize];
+            [postEnc endEncoding];
         }
     }
 
@@ -3119,16 +3246,27 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
                                   double(viewRect.height), 0.0, 1.0};
     const MTLViewport screen = {0.0, 0.0, drawSize.width, drawSize.height, 0.0, 1.0};
     const float aspect = float(std::max(viewRect.width, 1)) / float(std::max(viewRect.height, 1));
-    passDesc.colorAttachments[0].loadAction = MTLLoadActionClear;
-    passDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
-    // black under the HUD's last partial texel when the view is shrunk
-    passDesc.colorAttachments[0].clearColor =
-        fullView ? MTLClearColorMake(0.56, 0.61, 0.63, 1.0) : MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-    passDesc.depthAttachment.loadAction = MTLLoadActionClear;
-    passDesc.depthAttachment.storeAction = MTLStoreActionDontCare;
-    passDesc.depthAttachment.clearDepth = 1.0;
+    // r_quality (realms/GraphicsQuality.h): the view into the half-float
+    // target in linear light, then the post pass onto the drawable; the
+    // game's blend and the HUD after it
+    const float displayGamma = realms::gammaExponent(engine.cvarFloat("vid_gamma", 1.0f));
+    const realms::PostProcess post = realms::postProcessFromCvars(engine, hdrSupported_);
+    const BOOL hdr = [self beginScene:post drawable:drawable gamma:displayGamma];
+    MTLRenderPassDescriptor *scenePass = hdr ? [self hdrPassWithDepth:passDesc.depthAttachment.texture] : passDesc;
+    auto clearPass = [&](MTLRenderPassDescriptor *pass) {
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        // black under the HUD's last partial texel when the view is shrunk
+        pass.colorAttachments[0].clearColor =
+            fullView ? MTLClearColorMake(0.56, 0.61, 0.63, 1.0) : MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.clearDepth = 1.0;
+    };
+    clearPass(passDesc);
+    if (hdr) clearPass(scenePass); // passDesc for the post pass, the blend and the HUD
 
-    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:passDesc];
+    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:scenePass];
     if (encoder) {
         const std::array<float, 9> skyMatrix = mapMode_.skyMatrix();
         const mapview::Quake2View::DrawAngles camera = mapMode_.drawAngles(mapYaw_, mapPitch_); // + the view kick
@@ -3157,6 +3295,13 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
         pipelines.whiteArray = fallbackArrayTexture_;
         mapMode_.draw(encoder, pipelines, gltfSamplers_, cityModel_, engine, device_, commandQueue_, mapYaw_, mapPitch_,
                       viewport);
+        if (hdr) { // the post pass, onto the drawable
+            [encoder endEncoding];
+            encoder = [commandBuffer renderCommandEncoderWithDescriptor:passDesc];
+            if (encoder) [self encodePost:encoder post:post viewport:viewport gamma:displayGamma];
+        }
+    }
+    if (encoder) {
         // The game's screen blend (red when hurt, gold on a pickup...) over the 3D view.
         if (polyBlendPipeline_ && stats.blend[3] > 0.0f && engine.cvarBool("gl_polyblend", true)) {
             const simd_float4 blendColor = simd_make_float4(stats.blend[0], stats.blend[1], stats.blend[2], stats.blend[3]);

@@ -62,9 +62,11 @@ public:
     physics::Vec3 drawEye() const;
     // Draws the map with `program` bound and the per-frame uniforms set,
     // then the game's entities and effects. The vertex-colour pass expects
-    // the sandbox albedo array on unit 0.
+    // the sandbox albedo array on unit 0. gamma: the "viewGamma" the
+    // entity and effect shaders get (vid_gamma's exponent, or
+    // realms::kLinearSceneGamma into the half-float target).
     void draw(GLuint program, const city::GltfRenderer &sandboxCity, realms::Engine &engine, float renderYaw,
-              float renderPitch, float aspect);
+              float renderPitch, float aspect, float gamma);
     // The focal length map mode draws with (the "focal" uniform): from the
     // game's fov, or the fov cvar without a game (realms/ViewFov.h).
     // The camera the map is drawn with: the player's look plus the game's

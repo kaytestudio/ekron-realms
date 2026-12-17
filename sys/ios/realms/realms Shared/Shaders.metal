@@ -489,6 +489,35 @@ fragment float4 polyBlendFragment(constant float4 &blendColor [[buffer(0)]])
     return blendColor;
 }
 
+// r_quality's post pass (realms/GraphicsQuality.h): the half-float view in
+// linear light to the drawable, as the desktop's kPostFrag; skyVertex's
+// triangle, the pixel read at its position.
+static float3 filmicCurve(float3 x)
+{
+    const float A = 0.15f, B = 0.50f, C = 0.10f, D = 0.20f, E = 0.02f, F = 0.30f;
+    return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
+}
+
+fragment float4 postFragment(float4 position [[position]],
+                             texture2d<float> scene [[texture(0)]],
+                             constant SandboxPostUniforms &post [[buffer(0)]])
+{
+    const float3 hdr = max(scene.read(uint2(position.xy)).rgb, float3(0.0f));
+    float3 c = clamp(filmicCurve(hdr * post.params.x) / filmicCurve(float3(11.2f)), float3(0.0f), float3(1.0f));
+    // realms::gradeColor
+    float3 g = c * float3(1.035f, 1.0f, 0.95f);
+    const float luma = dot(g, float3(0.2126f, 0.7152f, 0.0722f));
+    g = float3(luma) + (g - float3(luma)) * 1.12f;
+    const float t = smoothstep(0.0f, 0.6f, luma);
+    const float3 tinted = clamp(g * mix(float3(0.94f, 1.0f, 1.07f), float3(1.05f, 1.0f, 0.93f), t), float3(0.0f), float3(1.0f));
+    c = mix(c, tinted, post.params.y);
+    // realms::vignetteFactor
+    const float2 uv = (position.xy - post.viewRect.xy) / max(post.viewRect.zw, float2(1.0f));
+    c *= 1.0f - 0.35f * post.params.z * smoothstep(0.4f, 1.0f, length(uv - float2(0.5f)) * 1.41421356f);
+    const float gamma = post.params.w > 0.0f ? post.params.w : 1.0f;
+    return float4(pow(c, float3(gamma / 2.2f)), 1.0f);
+}
+
 // Map mode: Quake 2's 2D HUD (realms::GameHudCanvas: status bar, help
 // computer, inventory), each texel `scale` drawable pixels from the top-left
 // corner, as the desktop draws it. skyVertex's triangle, alpha blended.
