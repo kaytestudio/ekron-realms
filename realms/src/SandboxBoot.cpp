@@ -4,6 +4,7 @@
 #include "realms/GameSave.h"
 #include "realms/GraphicsQuality.h"
 #include "realms/SandboxBoot.h"
+#include "realms/SunShadows.h"
 #include "realms/ViewSize.h"
 
 #include <algorithm>
@@ -70,6 +71,7 @@ void registerSharedCvars(Engine &engine, const std::string &platform) {
     // r_quality and the post-process pass (realms/GraphicsQuality.h): low on
     // the handhelds, high elsewhere; r_hdr, r_exposure, r_grade, r_vignette.
     registerGraphicsCvars(engine, platform);
+    registerShadowCvars(engine); // r_shadows, r_shadowsize, r_shadowdistance (realms/SunShadows.h)
     // Yamagi Quake II's cl_kickangles (map mode): 0 drops the view kicks (weapon
     // recoil, hits, falls, the run and bob tilt). Archived here, not a cheat
     // as in yquake2: it is there for players who get motion sick.

@@ -184,6 +184,47 @@ void main() {
 }
 )GLSL";
 
+// Sun shadows (realms/SunShadows.h): the world and the models drawn from
+// the sun into a layer of the shadow map, depth only. Alpha-masked model
+// materials (leaves, fences) cut their shape out; blended ones cast none.
+const char *kShadowWorldVert = R"GLSL(#version 330 core
+layout(location = 0) in vec3 aPos;
+uniform mat4 uShadowPass; // realms::ShadowCascade::matrix
+uniform mat4 uObjectTransform;
+out vec2 vUV;
+void main() {
+    gl_Position = uShadowPass * (uObjectTransform * vec4(aPos, 1.0));
+    vUV = vec2(0.0);
+}
+)GLSL";
+
+const char *kShadowModelVert = R"GLSL(#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 2) in vec2 aUV;
+uniform mat4 uShadowPass; // realms::ShadowCascade::matrix
+uniform mat4 uObjectTransform;
+out vec2 vUV;
+void main() {
+    gl_Position = uShadowPass * (uObjectTransform * vec4(aPos, 1.0));
+    vUV = aUV;
+}
+)GLSL";
+
+const char *kShadowFrag = R"GLSL(#version 330 core
+in vec2 vUV;
+uniform sampler2D uModelAlbedo;
+uniform int uModelTextured;
+uniform vec4 uBaseColorFactor;
+uniform int uAlphaMode;
+uniform float uAlphaCutoff;
+void main() {
+    if (uAlphaMode == 1) {
+        float a = uBaseColorFactor.a * (uModelTextured != 0 ? texture(uModelAlbedo, vUV).a : 1.0);
+        if (a < uAlphaCutoff) discard;
+    }
+}
+)GLSL";
+
 // Map mode effects (Quake 2 particles, glows and laser beams): camera-facing
 // quads built on the CPU. aShape.z 0: a round particle (uv -1..1), 1: solid.
 const char *kEffectVert = R"GLSL(#version 330 core
@@ -277,8 +318,49 @@ uniform sampler2D uLightmap;
 uniform int uEntityLit;
 uniform vec3 uEntityLight;
 uniform float uGamma; // realms/ViewGamma.h
+// Sun shadows (realms/SunShadows.h): uShadowCount cascades, layer i of
+// uShadowMap (unit 5) drawn with uShadowMatrix[i]; 0 in maps and the drone feed.
+uniform int uShadowCount;
+uniform mat4 uShadowMatrix[4];
+uniform vec4 uShadowSplits; // view depth where each cascade ends
+uniform vec4 uShadowTexel;  // metres per texel of each cascade
+uniform vec3 uViewForward;
+uniform int uShadowSoft;    // 3x3 lookups
+uniform sampler2DArrayShadow uShadowMap;
 
 out vec4 fragColor;
+
+// 1 in sunlight, 0 in shadow
+float sunShadow(vec3 worldPos, vec3 n, float facing) {
+    if (uShadowCount <= 0) return 1.0;
+    float depth = dot(worldPos - uEye, uViewForward);
+    float reach = uShadowSplits[uShadowCount - 1];
+    if (depth > reach) return 1.0;
+    int c = 0;
+    for (int i = 0; i < 3; i++) {
+        if (i < uShadowCount - 1 && depth > uShadowSplits[i]) c = i + 1;
+    }
+    // along the normal, more on faces that turn from the sun: no acne
+    vec3 p = worldPos + n * (uShadowTexel[c] * 1.5 * (2.0 - facing));
+    vec4 s = uShadowMatrix[c] * vec4(p, 1.0);
+    vec3 uvz = s.xyz * 0.5 + 0.5;
+    if (uvz.x <= 0.0 || uvz.x >= 1.0 || uvz.y <= 0.0 || uvz.y >= 1.0 || uvz.z >= 1.0) return 1.0;
+    float ref = uvz.z - 0.0004;
+    float lit;
+    if (uShadowSoft != 0) {
+        vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0).xy);
+        lit = 0.0;
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                lit += texture(uShadowMap, vec4(uvz.xy + vec2(float(x), float(y)) * texel, float(c), ref));
+            }
+        }
+        lit /= 9.0;
+    } else {
+        lit = texture(uShadowMap, vec4(uvz.xy, float(c), ref));
+    }
+    return mix(lit, 1.0, smoothstep(reach * 0.85, reach, depth)); // fade out at the far end
+}
 
 void main() {
     bool mapTexture = uModelPass == 0 && vLayer >= 8;
@@ -325,6 +407,7 @@ void main() {
     if (uModelPass != 0 && !gl_FrontFacing) n = -n;
     vec3 lightDir = normalize(-uLightDirection);
     float diffuse = max(dot(n, lightDir), 0.0);
+    if (diffuse > 0.0) diffuse *= sunShadow(vToEye + uEye, n, diffuse);
     float sky = 0.78 + 0.22 * max(n.y, 0.0);
     vec3 lit = base * (uAmbientColor * sky + uLightColor * diffuse);
     bool baked = false;
@@ -512,6 +595,8 @@ void applyCommonSceneUniforms(ekron::gl::Api &gl,
     gl.Uniform1i(gl.GetUniformLocation(prog, "uMapTextures"), 3);
     gl.Uniform1i(gl.GetUniformLocation(prog, "uMapTextured"), 0);
     gl.Uniform1i(gl.GetUniformLocation(prog, "uEntityLit"), 0);
+    gl.Uniform1i(gl.GetUniformLocation(prog, "uShadowMap"), 5);
+    gl.Uniform1i(gl.GetUniformLocation(prog, "uShadowCount"), 0);
 }
 
 const std::array<float, 16> kIdentityMatrix = {
@@ -827,6 +912,22 @@ bool DesktopRenderer::init(ekron::gl::Api &gl, const std::string &assetRoot, std
     if (!skyProg_ || !worldProg_ || !modelProg_ || !pipProg_ || !uiProg_ || !effectProg_) {
         return false;
     }
+    // r_shadows; without the programs or the functions there are none
+    if (gl.shadowFunctions()) {
+        std::string shadowError;
+        shadowWorldProg_ = compileProgram(gl, kShadowWorldVert, kShadowFrag, shadowError);
+        shadowModelProg_ = compileProgram(gl, kShadowModelVert, kShadowFrag, shadowError);
+        if (!shadowWorldProg_ || !shadowModelProg_) {
+            std::fprintf(stderr, "[renderer] shadow shaders: %s; drawing without shadows\n", shadowError.c_str());
+            shadowBroken_ = true;
+        } else {
+            gl.UseProgram(shadowModelProg_);
+            gl.Uniform1i(gl.GetUniformLocation(shadowModelProg_, "uModelAlbedo"), 1);
+            gl.UseProgram(0);
+        }
+    } else {
+        shadowBroken_ = true;
+    }
     // r_quality's post pass; without it the view is drawn as before
     postProg_ = compileProgram(gl, kPostVert, kPostFrag, errorOut);
     if (!postProg_) {
@@ -952,6 +1053,10 @@ void DesktopRenderer::shutdown(ekron::gl::Api &gl) {
     releaseHdr(gl);
     if (postProg_) gl.DeleteProgram(postProg_);
     postProg_ = 0;
+    releaseShadows(gl);
+    if (shadowWorldProg_) gl.DeleteProgram(shadowWorldProg_);
+    if (shadowModelProg_) gl.DeleteProgram(shadowModelProg_);
+    shadowWorldProg_ = shadowModelProg_ = 0;
     if (monitorDepthRbo_) gl.DeleteRenderbuffers(1, &monitorDepthRbo_);
     if (monitorColorTex_) gl.DeleteTextures(1, &monitorColorTex_);
     if (monitorFbo_) gl.DeleteFramebuffers(1, &monitorFbo_);
@@ -1135,6 +1240,7 @@ void DesktopRenderer::drawWorldScene(ekron::gl::Api &gl,
         gl.UniformMatrix4fv(gl.GetUniformLocation(worldProg_, "uObjectTransform"), 1, GL_FALSE, kIdentityMatrix.data());
         gl.Uniform1i(gl.GetUniformLocation(worldProg_, "uModelPass"), 0);
         gl.Uniform1i(gl.GetUniformLocation(worldProg_, "uPreviewPass"), 0);
+        applyShadowUniforms(gl, worldProg_);
         gl.ActiveTexture(GL_TEXTURE0);
         gl.BindTexture(GL_TEXTURE_2D_ARRAY, materialArrayTex_);
         gl.ActiveTexture(GL_TEXTURE1);
@@ -1142,16 +1248,21 @@ void DesktopRenderer::drawWorldScene(ekron::gl::Api &gl,
 
         gl.BindVertexArray(worldVao_);
         gl.BindBuffer(GL_ARRAY_BUFFER, worldVbo_);
-        gl.BufferData(GL_ARRAY_BUFFER,
-                      static_cast<GLsizeiptr>(worldVertices.size() * sizeof(sandbox::MeshVertex)),
-                      worldVertices.data(),
-                      GL_DYNAMIC_DRAW);
+        if (worldUploaded_ != worldVertices.data() || worldUploadedCount_ != worldVertices.size()) {
+            gl.BufferData(GL_ARRAY_BUFFER,
+                          static_cast<GLsizeiptr>(worldVertices.size() * sizeof(sandbox::MeshVertex)),
+                          worldVertices.data(),
+                          GL_DYNAMIC_DRAW);
+        }
         gl.DrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(worldVertices.size()));
     }
+    worldUploaded_ = nullptr;
+    worldUploadedCount_ = 0;
 
     // glTF city + vehicles
     gl.UseProgram(modelProg_);
     applyCommonSceneUniforms(gl, modelProg_, eye, yaw, pitch, roll, aspect, focal_, texturesReady_, gamma_);
+    applyShadowUniforms(gl, modelProg_);
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D_ARRAY, materialArrayTex_);
 
@@ -1706,6 +1817,161 @@ void DesktopRenderer::resolveHdr(ekron::gl::Api &gl, int viewX, int viewY, int v
     gl.Enable(GL_DEPTH_TEST);
 }
 
+void DesktopRenderer::releaseShadows(ekron::gl::Api &gl) {
+    if (shadowTex_) gl.DeleteTextures(1, &shadowTex_);
+    if (shadowFbo_) gl.DeleteFramebuffers(1, &shadowFbo_);
+    shadowTex_ = shadowFbo_ = 0;
+    shadowSize_ = shadowLayers_ = 0;
+}
+
+bool DesktopRenderer::ensureShadowTarget(ekron::gl::Api &gl, int size, int layers) {
+    if (shadowTex_ && shadowSize_ == size && shadowLayers_ == layers) return true;
+    releaseShadows(gl);
+    gl.GenTextures(1, &shadowTex_);
+    gl.ActiveTexture(GL_TEXTURE5);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, shadowTex_);
+    gl.TexImage3D(GL_TEXTURE_2D_ARRAY, 0, static_cast<GLint>(GL_DEPTH_COMPONENT24), size, size, layers, 0,
+                  GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    // linear + compare: the hardware blends 2x2 lookups
+    gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_LINEAR));
+    gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_LINEAR));
+    gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_CLAMP_TO_EDGE));
+    gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_CLAMP_TO_EDGE));
+    gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, static_cast<GLint>(GL_COMPARE_REF_TO_TEXTURE));
+    gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_FUNC, static_cast<GLint>(GL_LEQUAL));
+    gl.ActiveTexture(GL_TEXTURE0);
+    gl.GenFramebuffers(1, &shadowFbo_);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, shadowFbo_);
+    gl.FramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, shadowTex_, 0, 0);
+    const GLenum none = GL_NONE;
+    gl.DrawBuffers(1, &none);
+    gl.ReadBuffer(GL_NONE);
+    const bool complete = gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!complete) {
+        std::fprintf(stderr, "[renderer] no depth texture target; drawing without shadows\n");
+        releaseShadows(gl);
+        shadowBroken_ = true;
+        return false;
+    }
+    shadowSize_ = size;
+    shadowLayers_ = layers;
+    return true;
+}
+
+void DesktopRenderer::drawGltfShadow(ekron::gl::Api &gl, const DesktopGltfModel &model,
+                                     const std::array<float, 16> &transform) {
+    if (!model.ready()) return;
+    const auto &scene = model.scene();
+    const auto &textures = model.textures();
+    gl.UniformMatrix4fv(gl.GetUniformLocation(shadowModelProg_, "uObjectTransform"), 1, GL_FALSE, transform.data());
+    const GLint texturedLoc = gl.GetUniformLocation(shadowModelProg_, "uModelTextured");
+    const GLint colorLoc = gl.GetUniformLocation(shadowModelProg_, "uBaseColorFactor");
+    const GLint modeLoc = gl.GetUniformLocation(shadowModelProg_, "uAlphaMode");
+    const GLint cutoffLoc = gl.GetUniformLocation(shadowModelProg_, "uAlphaCutoff");
+    for (const auto &mesh : model.meshes()) {
+        if (!mesh.vao || mesh.count <= 0) continue;
+        city::Material fallback;
+        const bool known = mesh.material >= 0 && size_t(mesh.material) < scene.materials.size();
+        const auto &mat = known ? scene.materials[size_t(mesh.material)] : fallback;
+        if (mat.alphaMode == 2) continue; // glass and the like let the sun through
+        const bool hasTex = mat.alphaMode == 1 && mat.image >= 0 && known && size_t(mesh.material) < textures.size() &&
+                            textures[size_t(mesh.material)] != 0;
+        if (mat.alphaMode == 1) {
+            gl.ActiveTexture(GL_TEXTURE1);
+            gl.BindTexture(GL_TEXTURE_2D, hasTex ? textures[size_t(mesh.material)] : whiteTex_);
+            gl.ActiveTexture(GL_TEXTURE0);
+            gl.Uniform1i(texturedLoc, hasTex ? 1 : 0);
+            gl.Uniform4f(colorLoc, mat.color[0], mat.color[1], mat.color[2], mat.color[3]);
+            gl.Uniform1f(cutoffLoc, mat.cutoff);
+        }
+        gl.Uniform1i(modeLoc, mat.alphaMode == 1 ? 1 : 0);
+        gl.BindVertexArray(mesh.vao);
+        gl.DrawArrays(GL_TRIANGLES, 0, mesh.count);
+    }
+}
+
+void DesktopRenderer::renderShadowMaps(ekron::gl::Api &gl, const std::vector<sandbox::MeshVertex> &worldVertices,
+                                       const DesktopGltfModel &cityModel, const DesktopGltfModel &carModel,
+                                       const std::vector<std::array<float, 16>> &carTransforms, physics::Vec3 eye,
+                                       float yaw, float pitch, float aspect) {
+    shadowFrame_.count = 0;
+    if (!shadows_.enabled() || shadowBroken_) return;
+    if (!ensureShadowTarget(gl, shadows_.size, shadows_.cascades)) return;
+    const realms::ShadowFrame frame = realms::fitShadowCascades({eye.x, eye.y, eye.z}, yaw, pitch, focal_, aspect,
+                                                                shadows_);
+    if (frame.count <= 0) return;
+
+    gl.BindFramebuffer(GL_FRAMEBUFFER, shadowFbo_);
+    gl.Viewport(0, 0, shadows_.size, shadows_.size);
+    gl.Enable(GL_DEPTH_TEST);
+    gl.DepthFunc(GL_LEQUAL);
+    gl.DepthMask(GL_TRUE);
+    gl.Disable(GL_BLEND);
+    gl.Disable(GL_CULL_FACE);
+    // steep faces need more: a slope-scaled offset on top of the shader's bias
+    gl.Enable(GL_POLYGON_OFFSET_FILL);
+    gl.PolygonOffset(1.5f, 3.0f);
+
+    if (!worldVertices.empty()) {
+        gl.BindBuffer(GL_ARRAY_BUFFER, worldVbo_);
+        gl.BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(worldVertices.size() * sizeof(sandbox::MeshVertex)),
+                      worldVertices.data(), GL_DYNAMIC_DRAW);
+        worldUploaded_ = worldVertices.data();
+        worldUploadedCount_ = worldVertices.size();
+    }
+    for (int i = 0; i < frame.count; i++) {
+        const auto &cascade = frame.cascades[size_t(i)];
+        gl.FramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, shadowTex_, 0, i);
+        gl.Clear(GL_DEPTH_BUFFER_BIT);
+        if (!worldVertices.empty()) {
+            gl.UseProgram(shadowWorldProg_);
+            gl.UniformMatrix4fv(gl.GetUniformLocation(shadowWorldProg_, "uShadowPass"), 1, GL_FALSE,
+                                cascade.matrix.data());
+            gl.UniformMatrix4fv(gl.GetUniformLocation(shadowWorldProg_, "uObjectTransform"), 1, GL_FALSE,
+                                kIdentityMatrix.data());
+            gl.Uniform1i(gl.GetUniformLocation(shadowWorldProg_, "uAlphaMode"), 0);
+            gl.BindVertexArray(worldVao_);
+            gl.DrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(worldVertices.size()));
+        }
+        gl.UseProgram(shadowModelProg_);
+        gl.UniformMatrix4fv(gl.GetUniformLocation(shadowModelProg_, "uShadowPass"), 1, GL_FALSE,
+                            cascade.matrix.data());
+        drawGltfShadow(gl, cityModel, kIdentityMatrix);
+        if (carModel.ready()) {
+            for (const auto &carMat : carTransforms) drawGltfShadow(gl, carModel, carMat);
+        }
+    }
+    gl.Disable(GL_POLYGON_OFFSET_FILL);
+    gl.BindVertexArray(0);
+    gl.UseProgram(0);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    shadowFrame_ = frame;
+}
+
+void DesktopRenderer::applyShadowUniforms(ekron::gl::Api &gl, GLuint prog) const {
+    const int count = shadowFrame_.count;
+    gl.Uniform1i(gl.GetUniformLocation(prog, "uShadowCount"), count);
+    if (count <= 0) return;
+    std::array<float, 16 * realms::kMaxShadowCascades> matrices{};
+    std::array<float, 4> splits{}, texels{};
+    for (int i = 0; i < count; i++) {
+        const auto &c = shadowFrame_.cascades[size_t(i)];
+        std::copy(c.matrix.begin(), c.matrix.end(), matrices.begin() + 16 * i);
+        splits[size_t(i)] = c.farDistance;
+        texels[size_t(i)] = c.texelWorld;
+    }
+    gl.UniformMatrix4fv(gl.GetUniformLocation(prog, "uShadowMatrix"), count, GL_FALSE, matrices.data());
+    gl.Uniform4f(gl.GetUniformLocation(prog, "uShadowSplits"), splits[0], splits[1], splits[2], splits[3]);
+    gl.Uniform4f(gl.GetUniformLocation(prog, "uShadowTexel"), texels[0], texels[1], texels[2], texels[3]);
+    gl.Uniform3f(gl.GetUniformLocation(prog, "uViewForward"), shadowFrame_.forward[0], shadowFrame_.forward[1],
+                 shadowFrame_.forward[2]);
+    gl.Uniform1i(gl.GetUniformLocation(prog, "uShadowSoft"), shadows_.soft ? 1 : 0);
+    gl.ActiveTexture(GL_TEXTURE5);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, shadowTex_);
+    gl.ActiveTexture(GL_TEXTURE0);
+}
+
 void DesktopRenderer::renderMonitorPass(ekron::gl::Api &gl,
                                         const std::vector<sandbox::MeshVertex> &worldVertices,
                                         const DesktopGltfModel &cityModel,
@@ -1722,6 +1988,7 @@ void DesktopRenderer::renderMonitorPass(ekron::gl::Api &gl,
     if (!monitorReady_) return;
     focal_ = realms::kSandboxFocalLength;
     gamma_ = displayGamma_; // the feed is an 8-bit texture, drawn as before
+    shadowFrame_.count = 0;  // and without shadows: the cascades fit the main view
     gl.BindFramebuffer(GL_FRAMEBUFFER, monitorFbo_);
     drawWorldScene(gl, kMonitorW, kMonitorH, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, roll);
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1751,10 +2018,10 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
                            yaw, pitch, roll);
         return;
     }
+    const float aspect = float(std::max(drawableW, 1)) / float(std::max(drawableH, 1));
+    renderShadowMaps(gl, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, aspect);
     const bool hdr = beginHdr(gl, drawableW, drawableH);
     drawWorldScene(gl, drawableW, drawableH, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, roll);
-
-    const float aspect = float(std::max(drawableW, 1)) / float(std::max(drawableH, 1));
 
     // Placement hologram preview
     if (ghostCarTransform && carModel.ready()) {
@@ -1786,8 +2053,10 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
     if (droneModel && droneTransform && droneModel->ready()) {
         gl.UseProgram(modelProg_);
         applyCommonSceneUniforms(gl, modelProg_, eye, yaw, pitch, roll, aspect, focal_, texturesReady_, gamma_);
+        applyShadowUniforms(gl, modelProg_);
         drawGltfModel(gl, *droneModel, *droneTransform, eye.x, eye.z, false);
     }
+    shadowFrame_.count = 0;
 
     // Depth-cleared 3D FPV remote controller viewmodel & live monitor PiP
     // (the PiP after the post pass: the feed is already in display colours)

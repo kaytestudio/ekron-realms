@@ -17,6 +17,9 @@ REQUIRED_FUNCTIONS = [
     ("vertex", "pipVertex"),
     ("fragment", "pipFragment"),
     ("fragment", "postFragment"),
+    ("vertex", "shadowSandboxVertex"),
+    ("vertex", "shadowModelVertex"),
+    ("fragment", "shadowFragment"),
 ]
 
 

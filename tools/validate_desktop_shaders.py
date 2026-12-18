@@ -26,9 +26,9 @@ def c_string(name):
 desktop_version = c_string('kDesktopShaderVersion')
 gles_prelude = c_string('kGlesShaderPrelude')
 shaders = dict(re.findall(r'const char \*(k\w+) = R"GLSL\((.*?)\)GLSL";', renderer, re.S))
-programs = re.findall(r'compileProgram\(gl, (k\w+), (k\w+), errorOut\)', renderer)
+programs = re.findall(r'compileProgram\(gl, (k\w+), (k\w+), \w+\)', renderer)
 if not programs:
-    raise RuntimeError('No compileProgram(gl, kVert, kFrag, errorOut) calls found in DesktopRenderer.cpp')
+    raise RuntimeError('No compileProgram(gl, kVert, kFrag, error) calls found in DesktopRenderer.cpp')
 
 
 def fail(message):

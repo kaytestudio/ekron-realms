@@ -100,6 +100,7 @@ constexpr GLenum GL_TEXTURE1               = 0x84C1;
 constexpr GLenum GL_TEXTURE2               = 0x84C2;
 constexpr GLenum GL_TEXTURE3               = 0x84C3;
 constexpr GLenum GL_TEXTURE4               = 0x84C4;
+constexpr GLenum GL_TEXTURE5               = 0x84C5;
 constexpr GLenum GL_NO_ERROR               = 0;
 constexpr GLenum GL_ARRAY_BUFFER           = 0x8892;
 constexpr GLenum GL_STATIC_DRAW            = 0x88E4;
@@ -111,6 +112,13 @@ constexpr GLenum GL_LINK_STATUS            = 0x8B82;
 constexpr GLenum GL_SRGB8_ALPHA8           = 0x8C43;
 constexpr GLenum GL_RGBA16F                = 0x881A; // the half-float scene target (realms/GraphicsQuality.h)
 constexpr GLenum GL_HALF_FLOAT             = 0x140B;
+// sun shadows (realms/SunShadows.h): a depth texture array with compare mode
+constexpr GLenum GL_NONE                   = 0;
+constexpr GLenum GL_DEPTH_COMPONENT        = 0x1902;
+constexpr GLenum GL_POLYGON_OFFSET_FILL    = 0x8037;
+constexpr GLenum GL_TEXTURE_COMPARE_MODE   = 0x884C;
+constexpr GLenum GL_TEXTURE_COMPARE_FUNC   = 0x884D;
+constexpr GLenum GL_COMPARE_REF_TO_TEXTURE = 0x884E;
 constexpr GLenum GL_TEXTURE_2D_ARRAY       = 0x8C1A;
 constexpr GLenum GL_FRAMEBUFFER_COMPLETE   = 0x8CD5;
 constexpr GLenum GL_COLOR_ATTACHMENT0      = 0x8CE0;
@@ -232,6 +240,10 @@ using PFN_glFramebufferRenderbuffer = void (APIENTRYP)(GLenum, GLenum, GLenum, G
 using PFN_glCheckFramebufferStatus = GLenum (APIENTRYP)(GLenum);
 using PFN_glGetString              = const GLubyte *(APIENTRYP)(GLenum);
 using PFN_glGetIntegerv            = void (APIENTRYP)(GLenum, GLint *);
+using PFN_glFramebufferTextureLayer = void (APIENTRYP)(GLenum, GLenum, GLuint, GLint, GLint);
+using PFN_glDrawBuffers            = void (APIENTRYP)(GLsizei, const GLenum *);
+using PFN_glReadBuffer             = void (APIENTRYP)(GLenum);
+using PFN_glPolygonOffset          = void (APIENTRYP)(GLfloat, GLfloat);
 // OpenGL 1.1 fixed function
 using PFN_glMatrixMode             = void (APIENTRYP)(GLenum);
 using PFN_glLoadMatrixf            = void (APIENTRYP)(const GLfloat *);
@@ -270,7 +282,8 @@ constexpr const char *kGlesShaderPrelude = "#version 300 es\n"
                                            "precision highp float;\n"
                                            "precision highp int;\n"
                                            "precision highp sampler2D;\n"
-                                           "precision highp sampler2DArray;\n";
+                                           "precision highp sampler2DArray;\n"
+                                           "precision highp sampler2DArrayShadow;\n";
 
 inline std::string shaderSource(const char *source, bool es) {
     std::string text(source ? source : "");
@@ -395,6 +408,12 @@ struct Api {
     PFN_glCheckFramebufferStatus  CheckFramebufferStatus = nullptr;
     PFN_glGetString               GetString = nullptr;
     PFN_glGetIntegerv             GetIntegerv = nullptr;
+    // sun shadows; optional: without them there are none
+    PFN_glFramebufferTextureLayer FramebufferTextureLayer = nullptr;
+    PFN_glDrawBuffers             DrawBuffers = nullptr;
+    PFN_glReadBuffer              ReadBuffer = nullptr;
+    PFN_glPolygonOffset           PolygonOffset = nullptr;
+    bool shadowFunctions() const { return FramebufferTextureLayer && DrawBuffers && ReadBuffer && PolygonOffset; }
     // legacy contexts only
     PFN_glMatrixMode              MatrixMode = nullptr;
     PFN_glLoadMatrixf             LoadMatrixf = nullptr;
@@ -591,6 +610,13 @@ struct Api {
         resolve(CheckFramebufferStatus, "glCheckFramebufferStatus");
         resolve(GetString, "glGetString");
         resolve(GetIntegerv, "glGetIntegerv");
+        auto optional = [](auto &fn, const char *name) {
+            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(SDL_GL_GetProcAddress(name));
+        };
+        optional(FramebufferTextureLayer, "glFramebufferTextureLayer");
+        optional(DrawBuffers, "glDrawBuffers");
+        optional(ReadBuffer, "glReadBuffer");
+        optional(PolygonOffset, "glPolygonOffset");
         if (ok) readVersion();
         return ok;
     }

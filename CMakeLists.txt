@@ -967,6 +967,11 @@ add_executable(realms_graphics_quality_test tests/realms/graphics_quality_test.c
 target_link_libraries(realms_graphics_quality_test PRIVATE realms_engine)
 add_test(NAME realms_graphics_quality COMMAND realms_graphics_quality_test)
 
+# realms/SunShadows.h: r_shadows' presets and the cascades' fit. Header-only.
+add_executable(realms_sun_shadows_test tests/realms/sun_shadows_test.cpp)
+target_link_libraries(realms_sun_shadows_test PRIVATE realms_engine)
+add_test(NAME realms_sun_shadows COMMAND realms_sun_shadows_test)
+
 # realms/Screenshot.h: Quake 2's screenshot command (yquake2's arguments and
 # q2_NNNN names) and its TGA / BMP / PNG / JPEG encoders, read back with stb_image.
 add_executable(realms_screenshot_test tests/realms/screenshot_test.cpp)

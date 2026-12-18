@@ -25,6 +25,7 @@
 #include "realms/GameSave.h"
 #include "realms/SandboxBoot.h"
 #include "realms/GraphicsQuality.h"
+#include "realms/SunShadows.h"
 #include "realms/ViewGamma.h"
 
 namespace {
@@ -172,7 +173,35 @@ uniform vec3 lightDirection;
 uniform vec3 lightColor;
 uniform vec3 ambientColor;
 uniform vec4 blastLight; // BlastEffects: xyz, strength
+// Sun shadows (realms/SunShadows.h): shadowCount cascades, layer i of
+// shadowMap (unit 6) drawn with shadowMatrix[i]; 0 in maps and the feed.
+uniform int shadowCount;
+uniform mat4 shadowMatrix[4];
+uniform vec4 shadowSplits; // view depth where each cascade ends
+uniform vec4 shadowTexel;  // metres per texel of each cascade
+uniform vec3 viewForward;
+uniform bool shadowSoft;   // 3x3 lookups
+uniform highp sampler2DArrayShadow shadowMap;
 out vec4 outColor;
+// 1 in sunlight, 0 in shadow
+float sunShadow(vec3 worldPos,vec3 n,float facing){
+ if(shadowCount<=0)return 1.0;
+ float depth=dot(worldPos-eye,viewForward);
+ float reach=shadowSplits[shadowCount-1];
+ if(depth>reach)return 1.0;
+ int c=0;
+ for(int i=0;i<3;i++)if(i<shadowCount-1&&depth>shadowSplits[i])c=i+1;
+ vec3 p=worldPos+n*(shadowTexel[c]*1.5*(2.0-facing)); // along the normal: no acne
+ vec3 uvz=(shadowMatrix[c]*vec4(p,1.0)).xyz*.5+.5;
+ if(uvz.x<=0.0||uvz.x>=1.0||uvz.y<=0.0||uvz.y>=1.0||uvz.z>=1.0)return 1.0;
+ float ref=uvz.z-.0004,lit=0.0;
+ if(shadowSoft){
+  vec2 texel=1.0/vec2(textureSize(shadowMap,0).xy);
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)lit+=texture(shadowMap,vec4(uvz.xy+vec2(float(x),float(y))*texel,float(c),ref));
+  lit/=9.0;
+ }else lit=texture(shadowMap,vec4(uvz.xy,float(c),ref));
+ return mix(lit,1.0,smoothstep(reach*.85,reach,depth)); // fade out at the far end
+}
 void main(){
  bool mapTexture=!modelPass&&vertexLayer>=8;
  int layer=mapTexture?(vertexLayer&7):vertexLayer;
@@ -202,6 +231,7 @@ void main(){
  vec3 n=normalize(worldNormal);
  if(modelPass&&!gl_FrontFacing)n=-n;
  float diffuse=max(dot(n,normalize(-lightDirection)),0.0);
+ if(diffuse>0.0)diffuse*=sunShadow(toEye+eye,n,diffuse);
  // Broad, cool ambient light keeps overcast facades readable without hard shadows.
  float sky=.78+.22*max(n.y,0.0);
  vec3 lit=base*(ambientColor*sky+lightColor*diffuse);
@@ -223,6 +253,27 @@ void main(){
  float fog=1.0-exp(-d*d*.00022);
  vec3 fogColor=pow(vec3(.56,.61,.63),vec3(2.2));
  outColor=vec4(pow(max(mix(lit,fogColor,fog),vec3(0.0)),vec3(viewGamma/2.2)),alpha);
+})";
+// The shadow pass: depth only from the sun. Alpha-masked model materials cut
+// their shape out; GltfRenderer draws blended ones without depth writes.
+const char *shadowVertex=R"(#version 300 es
+layout(location=0) in vec3 position;
+layout(location=3) in vec2 uv;
+uniform mat4 shadowPass; // realms::ShadowCascade::matrix
+uniform mat4 objectTransform;
+out vec2 texUV;
+void main(){gl_Position=shadowPass*(objectTransform*vec4(position,1.0));texUV=uv;})";
+const char *shadowFragment=R"(#version 300 es
+precision highp float;
+in vec2 texUV;
+uniform bool modelPass;
+uniform bool modelTextured;
+uniform sampler2D modelAlbedo;
+uniform vec4 baseColorFactor;
+uniform int alphaMode;
+uniform float alphaCutoff;
+void main(){
+ if(modelPass&&alphaMode==1&&baseColorFactor.a*(modelTextured?texture(modelAlbedo,texUV).a:1.0)<alphaCutoff)discard;
 })";
 const char *skyVertex=R"(#version 300 es
 out vec2 screen;
@@ -432,10 +483,12 @@ Renderer::Renderer(android_app *app):app_(app),last_(std::chrono::steady_clock::
  surface_=eglCreateWindowSurface(display_,config,app->window,nullptr);
  const EGLint contextAttributes[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};context_=eglCreateContext(display_,config,EGL_NO_CONTEXT,contextAttributes);
  if(surface_==EGL_NO_SURFACE||context_==EGL_NO_CONTEXT||!eglMakeCurrent(display_,surface_,surface_,context_))return;
- program_=link(vertex,fragment);skyProgram_=link(skyVertex,skyFragment);polyBlendProgram_=link(skyVertex,polyBlendFragment);hudProgram_=link(skyVertex,hudFragment);postProgram_=link(skyVertex,postFragment);if(!program_)return;
+ program_=link(vertex,fragment);skyProgram_=link(skyVertex,skyFragment);polyBlendProgram_=link(skyVertex,polyBlendFragment);hudProgram_=link(skyVertex,hudFragment);postProgram_=link(skyVertex,postFragment);shadowProgram_=link(shadowVertex,shadowFragment);shadowBroken_=!shadowProgram_;if(!program_)return;
  if(skyProgram_){glUseProgram(skyProgram_);glUniform1i(glGetUniformLocation(skyProgram_,"skyTextures"),4);glUniform1i(glGetUniformLocation(skyProgram_,"skyBox"),0);}
  // Each sampler keeps its own unit: albedo array 0, model 1, lightmap 2, map textures 3.
  glUseProgram(program_);glUniform1i(glGetUniformLocation(program_,"lightmap"),2);glUniform1i(glGetUniformLocation(program_,"mapLightmap"),0);glUniform1i(glGetUniformLocation(program_,"mapTextures"),3);glUniform1i(glGetUniformLocation(program_,"mapTextured"),0);glUniform1i(glGetUniformLocation(program_,"dlightCount"),0);
+ glUniform1i(glGetUniformLocation(program_,"shadowMap"),6);glUniform1i(glGetUniformLocation(program_,"shadowCount"),0);
+ if(shadowProgram_){glUseProgram(shadowProgram_);glUniform1i(glGetUniformLocation(shadowProgram_,"modelAlbedo"),1);glUseProgram(program_);}
  loadStage=1;loadPercent=2;
  auto manager=app_->activity->assetManager;auto navigation=std::make_shared<sandbox::World>(world_);
  assetsJob_=std::async(std::launch::async,[manager,navigation](){
@@ -517,7 +570,7 @@ Renderer::~Renderer(){
  if(saveDirty_)world_.save(savePath_);
  if(mapMode_.active())retainedMap=RetainedMap{mapMode_.session().path(),mapMode_.session().walker(),mapYaw_,mapPitch_,mapCrouch_};
  if(assetsInstalled_){retainedWorld=world_;retainedDrone=drone_;retainedTool=tools_.tool;retainedFlying=flying_;}
- if(display_!=EGL_NO_DISPLAY){if(context_!=EGL_NO_CONTEXT&&surface_!=EGL_NO_SURFACE&&eglMakeCurrent(display_,surface_,surface_,context_)){if(mapMode_.gameRunning())retainedGame=mapMode_.releaseView();else mapMode_.close();droneModel_.release();remote_.release();car_.release();city_.release();textures_.release();if(skyProgram_)glDeleteProgram(skyProgram_);if(polyBlendProgram_)glDeleteProgram(polyBlendProgram_);if(hudProgram_)glDeleteProgram(hudProgram_);releaseHdr();if(postProgram_)glDeleteProgram(postProgram_);if(buffer_)glDeleteBuffers(1,&buffer_);if(vao_)glDeleteVertexArrays(1,&vao_);if(program_)glDeleteProgram(program_);}eglMakeCurrent(display_,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);if(context_!=EGL_NO_CONTEXT)eglDestroyContext(display_,context_);if(surface_!=EGL_NO_SURFACE)eglDestroySurface(display_,surface_);eglTerminate(display_);}
+ if(display_!=EGL_NO_DISPLAY){if(context_!=EGL_NO_CONTEXT&&surface_!=EGL_NO_SURFACE&&eglMakeCurrent(display_,surface_,surface_,context_)){if(mapMode_.gameRunning())retainedGame=mapMode_.releaseView();else mapMode_.close();droneModel_.release();remote_.release();car_.release();city_.release();textures_.release();if(skyProgram_)glDeleteProgram(skyProgram_);if(polyBlendProgram_)glDeleteProgram(polyBlendProgram_);if(hudProgram_)glDeleteProgram(hudProgram_);releaseHdr();if(postProgram_)glDeleteProgram(postProgram_);releaseShadows();if(shadowProgram_)glDeleteProgram(shadowProgram_);if(buffer_)glDeleteBuffers(1,&buffer_);if(vao_)glDeleteVertexArrays(1,&vao_);if(program_)glDeleteProgram(program_);}eglMakeCurrent(display_,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);if(context_!=EGL_NO_CONTEXT)eglDestroyContext(display_,context_);if(surface_!=EGL_NO_SURFACE)eglDestroySurface(display_,surface_);eglTerminate(display_);}
 }
 void Renderer::releaseHdr(){
  if(hdrDepth_)glDeleteRenderbuffers(1,&hdrDepth_);
@@ -566,6 +619,40 @@ void Renderer::resolveHdr(const realms::PostProcess &post,float gamma,int x,int 
  glDrawArrays(GL_TRIANGLES,0,3);
  glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
  glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);
+}
+void Renderer::releaseShadows(){
+ if(shadowTexture_)glDeleteTextures(1,&shadowTexture_);
+ if(shadowFbo_)glDeleteFramebuffers(1,&shadowFbo_);
+ shadowTexture_=shadowFbo_=0;shadowSize_=shadowLayers_=0;
+}
+bool Renderer::ensureShadowTarget(int size,int layers){
+ if(shadowTexture_&&shadowSize_==size&&shadowLayers_==layers)return true;
+ releaseShadows();
+ glGenTextures(1,&shadowTexture_);glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D_ARRAY,shadowTexture_);
+ glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_DEPTH_COMPONENT24,size,size,layers,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,nullptr);
+ glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+ glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+ glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_COMPARE_FUNC,GL_LEQUAL);
+ glActiveTexture(GL_TEXTURE0);
+ glGenFramebuffers(1,&shadowFbo_);glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo_);
+ glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,shadowTexture_,0,0);
+ const GLenum none=GL_NONE;glDrawBuffers(1,&none);glReadBuffer(GL_NONE);
+ const bool complete=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+ glBindFramebuffer(GL_FRAMEBUFFER,0);
+ if(!complete){__android_log_print(ANDROID_LOG_WARN,"Realms","no depth texture target; drawing without shadows");releaseShadows();shadowBroken_=true;return false;}
+ shadowSize_=size;shadowLayers_=layers;return true;
+}
+void Renderer::applyShadowUniforms(const realms::ShadowFrame &frame,bool soft){
+ glUniform1i(glGetUniformLocation(program_,"shadowCount"),frame.count);
+ if(frame.count<=0)return;
+ std::array<float,16*realms::kMaxShadowCascades> matrices{};std::array<float,4> splits{},texels{};
+ for(int i=0;i<frame.count;i++){const auto &c=frame.cascades[size_t(i)];std::copy(c.matrix.begin(),c.matrix.end(),matrices.begin()+16*i);splits[size_t(i)]=c.farDistance;texels[size_t(i)]=c.texelWorld;}
+ glUniformMatrix4fv(glGetUniformLocation(program_,"shadowMatrix"),frame.count,GL_FALSE,matrices.data());
+ glUniform4fv(glGetUniformLocation(program_,"shadowSplits"),1,splits.data());
+ glUniform4fv(glGetUniformLocation(program_,"shadowTexel"),1,texels.data());
+ glUniform3fv(glGetUniformLocation(program_,"viewForward"),1,frame.forward.data());
+ glUniform1i(glGetUniformLocation(program_,"shadowSoft"),soft?1:0);
+ glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D_ARRAY,shadowTexture_);glActiveTexture(GL_TEXTURE0);
 }
 void Renderer::uploadDynamic(const std::vector<sandbox::MeshVertex>&vertices){
  glBindVertexArray(vao_);glBindBuffer(GL_ARRAY_BUFFER,buffer_);
@@ -860,13 +947,13 @@ void Renderer::render(){
   if(placementPreview_&&placementPreview_->type==8&&!car_.ready())placementPreview_.reset();
  }
  const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
- auto drawCar=[&](const sandbox::Object&o,bool held,bool hologram,physics::Vec3 sortEye){auto b=sandbox::World::bounds(o);physics::Vec3 target{b.x,b.y,b.z};if(held)target=tools_.display;
+ auto drawCar=[&](const sandbox::Object&o,bool held,bool hologram,physics::Vec3 sortEye,GLuint otherProgram=0){const GLuint drawProgram=otherProgram?otherProgram:program_;auto b=sandbox::World::bounds(o);physics::Vec3 target{b.x,b.y,b.z};if(held)target=tools_.display;
   const auto &lo=car_.scene().minimum,&hi=car_.scene().maximum;physics::Vec3 source{(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,(lo[2]+hi[2])/2};
   float ax=o.tiltX,az=o.tiltZ,ay=o.yaw;
   auto rotate=[&](physics::Vec3 p){float x=std::cos(ay)*p.x+std::sin(ay)*p.z,z=-std::sin(ay)*p.x+std::cos(ay)*p.z;float y=std::cos(ax)*p.y-std::sin(ax)*z;z=std::sin(ax)*p.y+std::cos(ax)*z;return physics::Vec3{std::cos(az)*x-std::sin(az)*y,std::sin(az)*x+std::cos(az)*y,z};};
   auto x=rotate({1,0,0}),y=rotate({0,1,0}),z=rotate({0,0,1}),t=target-rotate(source);
   float matrix[16]={x.x,x.y,x.z,0,y.x,y.y,y.z,0,z.x,z.y,z.z,0,t.x,t.y,t.z,1};
-  glUniformMatrix4fv(glGetUniformLocation(program_,"objectTransform"),1,GL_FALSE,matrix);car_.draw(program_,sortEye.x,sortEye.z,hologram);
+  glUniformMatrix4fv(glGetUniformLocation(drawProgram,"objectTransform"),1,GL_FALSE,matrix);car_.draw(drawProgram,sortEye.x,sortEye.z,hologram);
  };
  // Both displays render the same world snapshot, but with independent cameras.
  // No physics update, player HUD, remote viewmodel or drone self-mesh in feed.
@@ -874,8 +961,30 @@ void Renderer::render(){
  // r_quality: the view into the half-float target in linear light, then the
  // post pass; the drone feed after it, straight onto the screen
  const realms::PostProcess post=realms::postProcessFromCvars(realms_android::ensureEngine(app_),hdrSupported());
+ // r_shadows: the cascades for this view, drawn before it (realms/SunShadows.h)
+ const realms::ShadowSettings shadows=realms::shadowsFromCvars(realms_android::ensureEngine(app_),true);
+ realms::ShadowFrame shadowFrame;
+ if(shadows.enabled()&&!shadowBroken_&&ensureShadowTarget(shadows.size,shadows.cascades)){
+  shadowFrame=realms::fitShadowCascades({cameraEye.x,cameraEye.y,cameraEye.z},cameraYaw,cameraPitch,realms::kSandboxFocalLength,float(width_)/float(std::max(height_,1)),shadows);
+  glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo_);glViewport(0,0,shadows.size,shadows.size);
+  glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
+  glEnable(GL_POLYGON_OFFSET_FILL);glPolygonOffset(1.5f,3.f); // steep faces: a slope-scaled offset on the shader's bias
+  glUseProgram(shadowProgram_);
+  for(int i=0;i<shadowFrame.count;i++){
+   glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,shadowTexture_,0,i);glClear(GL_DEPTH_BUFFER_BIT);
+   glUniformMatrix4fv(glGetUniformLocation(shadowProgram_,"shadowPass"),1,GL_FALSE,shadowFrame.cascades[size_t(i)].matrix.data());
+   glUniformMatrix4fv(glGetUniformLocation(shadowProgram_,"objectTransform"),1,GL_FALSE,identity);
+   glUniform1i(glGetUniformLocation(shadowProgram_,"modelPass"),0);
+   uploadDynamic(vertices);
+   city_.draw(shadowProgram_,cameraEye.x,cameraEye.z);
+   for(size_t o=0;o<world_.objects.size();o++)if(world_.objects[o].type==8)drawCar(world_.objects[o],int(o)==tools_.held,false,cameraEye,shadowProgram_);
+  }
+  glDisable(GL_POLYGON_OFFSET_FILL);glBindFramebuffer(GL_FRAMEBUFFER,0);glUseProgram(program_);
+ }
  const bool hdr=beginHdr(post);
  float viewGamma=hdr?realms::kLinearSceneGamma:displayGamma;
+ const realms::ShadowFrame noShadows{};
+ const realms::ShadowFrame *viewShadows=&shadowFrame; // the drone feed draws without: they fit this view
  auto drawWorld=[&](physics::Vec3 cameraEye,float cameraYaw,float cameraPitch,float viewRoll,int viewX,int viewY,int viewWidth,int viewHeight){
  glViewport(viewX,viewY,viewWidth,viewHeight);glClearColor(.56f,.61f,.63f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
  glBindVertexArray(vao_);
@@ -904,6 +1013,7 @@ void Renderer::render(){
  glUniform3f(glGetUniformLocation(program_,"eye"),cameraEye.x,cameraEye.y,cameraEye.z);glUniform2f(glGetUniformLocation(program_,"angles"),cameraYaw,cameraPitch);glUniform1f(glGetUniformLocation(program_,"aspect"),float(viewWidth)/viewHeight);
  glUniform1f(glGetUniformLocation(program_,"focal"),realms::kSandboxFocalLength);
  glUniform1f(glGetUniformLocation(program_,"viewGamma"),viewGamma);
+ applyShadowUniforms(*viewShadows,shadows.soft);
  size_t worldVertexCount=vertices.size();
  if(seatedCar_<0&&physics::length(cameraEye-physics::Vec3{world_.x,world_.y,world_.z})>.65f)playerView_.append(vertices,{world_.x,world_.y,world_.z},crouched_,prone_,flying_?0:player_.eyeHeight());
  uploadDynamic(vertices);
@@ -941,6 +1051,7 @@ void Renderer::render(){
  // world object: it cannot collide with a wall or drift when looking around.
  if(gameplayReady&&tools_.tool==sandbox::HandTool::DRONE_REMOTE&&remote_.ready()&&!drone_.piloting()&&seatedCar_<0&&playerView_.mix<.01f){
   glClear(GL_DEPTH_BUFFER_BIT);
+  applyShadowUniforms(noShadows,false); // camera space
   glUniform1f(glGetUniformLocation(program_,"cameraRoll"),0);
   glUniform3f(glGetUniformLocation(program_,"eye"),0,0,0);
   glUniform2f(glGetUniformLocation(program_,"angles"),0,0);
@@ -960,6 +1071,7 @@ void Renderer::render(){
   glEnable(GL_SCISSOR_TEST);glScissor(monitorX-3,monitorY-3,monitorWidth+6,monitorHeight+6);
   glClearColor(.12f,.65f,.58f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
   glScissor(monitorX,monitorY,monitorWidth,monitorHeight);
+  viewShadows=&noShadows;
   drawWorld(drone_.feedEye(),drone_.feedYaw(),drone_.feedPitch(),drone_.roll,monitorX,monitorY,monitorWidth,monitorHeight);
   glDisable(GL_SCISSOR_TEST);glViewport(0,0,width_,height_);
  }
@@ -1098,6 +1210,7 @@ void Renderer::renderMap(float dt){
  }
  glUseProgram(program_);
  const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+ glUniform1i(glGetUniformLocation(program_,"shadowCount"),0); // the map's lightmaps have the shadows
  glUniformMatrix4fv(glGetUniformLocation(program_,"objectTransform"),1,GL_FALSE,identity);
  glUniform1i(glGetUniformLocation(program_,"previewPass"),0);
  textures_.bind();glUniform1i(glGetUniformLocation(program_,"albedo"),0);

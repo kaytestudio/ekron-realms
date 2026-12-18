@@ -2273,6 +2273,7 @@ int main(int argc, char **argv)
         renderer.setGamma(realms::gammaExponent(engine.cvarFloat("vid_gamma", 1.0f))); // brightness
         // r_quality: tone mapping, colour grade and vignette (realms/GraphicsQuality.h)
         renderer.setPostProcess(realms::postProcessFromCvars(engine, renderer.hdrSupported()));
+        renderer.setShadows(realms::shadowsFromCvars(engine, false)); // r_shadows (realms/SunShadows.h)
         const realms::ViewRect mapView = mapMode.active()
             ? realms::GameHudCanvas::viewRect(engine, mapMode.quake2(), hudW, hudH)
             : realms::ViewRect{0, 0, hudW, hudH};

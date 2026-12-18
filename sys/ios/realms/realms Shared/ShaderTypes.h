@@ -95,6 +95,19 @@ typedef struct
     simd_float4 borderSize; // x = borderU, y = borderV
 } SandboxPipUniforms;
 
+// Sun shadows (realms/SunShadows.h, r_shadows): sandboxFragment's buffer 4,
+// the cascades in the depth texture array on texture(5). shadowVertex's
+// buffer 1 is one cascade's matrix.
+#define SANDBOX_MAX_SHADOW_CASCADES 4 // realms::kMaxShadowCascades
+typedef struct
+{
+    matrix_float4x4 matrices[SANDBOX_MAX_SHADOW_CASCADES]; // realms::zeroToOneDepth of each cascade
+    simd_float4 splits;  // view depth where each cascade ends
+    simd_float4 texels;  // metres per texel of each cascade
+    simd_float4 forward; // xyz = the camera's forward
+    simd_int4   flags;   // x = cascades in use (0: no shadows), y = 1: 3x3 lookups
+} SandboxShadowUniforms;
+
 // r_quality's post pass (realms/GraphicsQuality.h)
 typedef struct
 {
