@@ -24,6 +24,7 @@
 #include "SoundSnapshot.h"
 #include "realms/GameSave.h"
 #include "realms/SandboxBoot.h"
+#include "realms/GraphicsQuality.h"
 #include "realms/ViewGamma.h"
 
 namespace {
@@ -291,6 +292,34 @@ void main(){
  if(p.x>=size.x||p.y>=size.y)discard;
  outColor=texelFetch(hudImage,p,0);
 })";
+// r_quality's post pass (realms/GraphicsQuality.h): the half-float view in
+// linear light to the screen, as the desktop's kPostFrag; with skyVertex's
+// full-screen triangle, the pixel read at gl_FragCoord.
+const char *postFragment=R"(#version 300 es
+precision highp float;
+uniform sampler2D sceneImage;
+uniform vec4 viewRect;  // the viewport in pixels: x, y, width, height
+uniform float exposure; // r_exposure times kFilmicExposureBias
+uniform float grade;    // r_grade, 0 .. 1
+uniform float vignette; // r_vignette, 0 .. 1
+uniform float viewGamma; // realms/ViewGamma.h
+out vec4 outColor;
+vec3 filmic(vec3 x){
+ const float A=0.15,B=0.50,C=0.10,D=0.20,E=0.02,F=0.30;
+ return (x*(A*x+C*B)+D*E)/(x*(A*x+B)+D*F)-E/F;
+}
+void main(){
+ vec3 hdr=max(texelFetch(sceneImage,ivec2(gl_FragCoord.xy),0).rgb,vec3(0.0));
+ vec3 c=clamp(filmic(hdr*exposure)/filmic(vec3(11.2)),0.0,1.0);
+ vec3 g=c*vec3(1.035,1.0,0.95);
+ float luma=dot(g,vec3(0.2126,0.7152,0.0722));
+ g=vec3(luma)+(g-vec3(luma))*1.12;
+ float t=smoothstep(0.0,0.6,luma);
+ c=mix(c,clamp(g*mix(vec3(0.94,1.0,1.07),vec3(1.05,1.0,0.93),t),0.0,1.0),grade);
+ vec2 uv=(gl_FragCoord.xy-viewRect.xy)/max(viewRect.zw,vec2(1.0));
+ c*=1.0-0.35*vignette*smoothstep(0.4,1.0,length(uv-vec2(0.5))*1.41421356);
+ outColor=vec4(pow(c,vec3(viewGamma/2.2)),1.0);
+})";
 GLuint compile(GLenum type,const char*text){GLuint s=glCreateShader(type);glShaderSource(s,1,&text,nullptr);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){char log[1024];glGetShaderInfoLog(s,sizeof(log),nullptr,log);__android_log_print(ANDROID_LOG_ERROR,"Ekron","Shader: %s",log);glDeleteShader(s);return 0;}return s;}
 GLuint link(const char *vsText,const char *fsText){
  const auto vs=compile(GL_VERTEX_SHADER,vsText),fs=compile(GL_FRAGMENT_SHADER,fsText);
@@ -403,7 +432,7 @@ Renderer::Renderer(android_app *app):app_(app),last_(std::chrono::steady_clock::
  surface_=eglCreateWindowSurface(display_,config,app->window,nullptr);
  const EGLint contextAttributes[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};context_=eglCreateContext(display_,config,EGL_NO_CONTEXT,contextAttributes);
  if(surface_==EGL_NO_SURFACE||context_==EGL_NO_CONTEXT||!eglMakeCurrent(display_,surface_,surface_,context_))return;
- program_=link(vertex,fragment);skyProgram_=link(skyVertex,skyFragment);polyBlendProgram_=link(skyVertex,polyBlendFragment);hudProgram_=link(skyVertex,hudFragment);if(!program_)return;
+ program_=link(vertex,fragment);skyProgram_=link(skyVertex,skyFragment);polyBlendProgram_=link(skyVertex,polyBlendFragment);hudProgram_=link(skyVertex,hudFragment);postProgram_=link(skyVertex,postFragment);if(!program_)return;
  if(skyProgram_){glUseProgram(skyProgram_);glUniform1i(glGetUniformLocation(skyProgram_,"skyTextures"),4);glUniform1i(glGetUniformLocation(skyProgram_,"skyBox"),0);}
  // Each sampler keeps its own unit: albedo array 0, model 1, lightmap 2, map textures 3.
  glUseProgram(program_);glUniform1i(glGetUniformLocation(program_,"lightmap"),2);glUniform1i(glGetUniformLocation(program_,"mapLightmap"),0);glUniform1i(glGetUniformLocation(program_,"mapTextures"),3);glUniform1i(glGetUniformLocation(program_,"mapTextured"),0);glUniform1i(glGetUniformLocation(program_,"dlightCount"),0);
@@ -488,7 +517,55 @@ Renderer::~Renderer(){
  if(saveDirty_)world_.save(savePath_);
  if(mapMode_.active())retainedMap=RetainedMap{mapMode_.session().path(),mapMode_.session().walker(),mapYaw_,mapPitch_,mapCrouch_};
  if(assetsInstalled_){retainedWorld=world_;retainedDrone=drone_;retainedTool=tools_.tool;retainedFlying=flying_;}
- if(display_!=EGL_NO_DISPLAY){if(context_!=EGL_NO_CONTEXT&&surface_!=EGL_NO_SURFACE&&eglMakeCurrent(display_,surface_,surface_,context_)){if(mapMode_.gameRunning())retainedGame=mapMode_.releaseView();else mapMode_.close();droneModel_.release();remote_.release();car_.release();city_.release();textures_.release();if(skyProgram_)glDeleteProgram(skyProgram_);if(polyBlendProgram_)glDeleteProgram(polyBlendProgram_);if(hudProgram_)glDeleteProgram(hudProgram_);if(buffer_)glDeleteBuffers(1,&buffer_);if(vao_)glDeleteVertexArrays(1,&vao_);if(program_)glDeleteProgram(program_);}eglMakeCurrent(display_,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);if(context_!=EGL_NO_CONTEXT)eglDestroyContext(display_,context_);if(surface_!=EGL_NO_SURFACE)eglDestroySurface(display_,surface_);eglTerminate(display_);}
+ if(display_!=EGL_NO_DISPLAY){if(context_!=EGL_NO_CONTEXT&&surface_!=EGL_NO_SURFACE&&eglMakeCurrent(display_,surface_,surface_,context_)){if(mapMode_.gameRunning())retainedGame=mapMode_.releaseView();else mapMode_.close();droneModel_.release();remote_.release();car_.release();city_.release();textures_.release();if(skyProgram_)glDeleteProgram(skyProgram_);if(polyBlendProgram_)glDeleteProgram(polyBlendProgram_);if(hudProgram_)glDeleteProgram(hudProgram_);releaseHdr();if(postProgram_)glDeleteProgram(postProgram_);if(buffer_)glDeleteBuffers(1,&buffer_);if(vao_)glDeleteVertexArrays(1,&vao_);if(program_)glDeleteProgram(program_);}eglMakeCurrent(display_,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);if(context_!=EGL_NO_CONTEXT)eglDestroyContext(display_,context_);if(surface_!=EGL_NO_SURFACE)eglDestroySurface(display_,surface_);eglTerminate(display_);}
+}
+void Renderer::releaseHdr(){
+ if(hdrDepth_)glDeleteRenderbuffers(1,&hdrDepth_);
+ if(hdrColor_)glDeleteTextures(1,&hdrColor_);
+ if(hdrFbo_)glDeleteFramebuffers(1,&hdrFbo_);
+ hdrDepth_=hdrColor_=hdrFbo_=0;hdrWidth_=hdrHeight_=0;
+}
+bool Renderer::beginHdr(const realms::PostProcess &post){
+ if(!post.hdr||!hdrSupported()||width_<=0||height_<=0){glBindFramebuffer(GL_FRAMEBUFFER,0);return false;}
+ if(!hdrFbo_||hdrWidth_!=width_||hdrHeight_!=height_){
+  releaseHdr();
+  glGenFramebuffers(1,&hdrFbo_);glBindFramebuffer(GL_FRAMEBUFFER,hdrFbo_);
+  glGenTextures(1,&hdrColor_);glBindTexture(GL_TEXTURE_2D,hdrColor_);
+  glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,width_,height_,0,GL_RGBA,GL_HALF_FLOAT,nullptr);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+  glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,hdrColor_,0);
+  glGenRenderbuffers(1,&hdrDepth_);glBindRenderbuffer(GL_RENDERBUFFER,hdrDepth_);
+  glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,width_,height_);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,hdrDepth_);
+  glBindTexture(GL_TEXTURE_2D,0);
+  if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){
+   __android_log_print(ANDROID_LOG_WARN,"Realms","no half-float render target; r_quality acts as low");
+   glBindFramebuffer(GL_FRAMEBUFFER,0);releaseHdr();hdrBroken_=true;return false;
+  }
+  hdrWidth_=width_;hdrHeight_=height_;
+ }
+ glBindFramebuffer(GL_FRAMEBUFFER,hdrFbo_);
+ return true;
+}
+void Renderer::resolveHdr(const realms::PostProcess &post,float gamma,int x,int y,int width,int height,float r,float g,float b){
+ glBindFramebuffer(GL_FRAMEBUFFER,0);
+ glViewport(0,0,width_,height_);glClearColor(r,g,b,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+ glViewport(x,y,width,height);
+ glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glDisable(GL_BLEND);
+ glUseProgram(postProgram_);
+ glActiveTexture(GL_TEXTURE5); // free of the scene's textures, as the HUD
+ glBindTexture(GL_TEXTURE_2D,hdrColor_);
+ glUniform1i(glGetUniformLocation(postProgram_,"sceneImage"),5);
+ glUniform4f(glGetUniformLocation(postProgram_,"viewRect"),float(x),float(y),float(width),float(height));
+ glUniform1f(glGetUniformLocation(postProgram_,"exposure"),post.exposure*realms::kFilmicExposureBias);
+ glUniform1f(glGetUniformLocation(postProgram_,"grade"),post.grade);
+ glUniform1f(glGetUniformLocation(postProgram_,"vignette"),post.vignette);
+ glUniform1f(glGetUniformLocation(postProgram_,"viewGamma"),gamma);
+ glBindVertexArray(vao_);
+ glDrawArrays(GL_TRIANGLES,0,3);
+ glBindTexture(GL_TEXTURE_2D,0);glActiveTexture(GL_TEXTURE0);
+ glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);
 }
 void Renderer::uploadDynamic(const std::vector<sandbox::MeshVertex>&vertices){
  glBindVertexArray(vao_);glBindBuffer(GL_ARRAY_BUFFER,buffer_);
@@ -793,7 +870,12 @@ void Renderer::render(){
  };
  // Both displays render the same world snapshot, but with independent cameras.
  // No physics update, player HUD, remote viewmodel or drone self-mesh in feed.
- const float viewGamma=realms::gammaExponent(realms_android::ensureEngine(app_).cvarFloat("vid_gamma",1.f)); // brightness
+ const float displayGamma=realms::gammaExponent(realms_android::ensureEngine(app_).cvarFloat("vid_gamma",1.f)); // brightness
+ // r_quality: the view into the half-float target in linear light, then the
+ // post pass; the drone feed after it, straight onto the screen
+ const realms::PostProcess post=realms::postProcessFromCvars(realms_android::ensureEngine(app_),hdrSupported());
+ const bool hdr=beginHdr(post);
+ float viewGamma=hdr?realms::kLinearSceneGamma:displayGamma;
  auto drawWorld=[&](physics::Vec3 cameraEye,float cameraYaw,float cameraPitch,float viewRoll,int viewX,int viewY,int viewWidth,int viewHeight){
  glViewport(viewX,viewY,viewWidth,viewHeight);glClearColor(.56f,.61f,.63f,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
  glBindVertexArray(vao_);
@@ -868,6 +950,7 @@ void Renderer::render(){
   glUniformMatrix4fv(glGetUniformLocation(program_,"objectTransform"),1,GL_FALSE,transform);
   remote_.draw(program_,0,0);
  }
+ if(hdr){resolveHdr(post,displayGamma,0,0,width_,height_,.56f,.61f,.63f);glViewport(0,0,width_,height_);viewGamma=displayGamma;}
  // A native UI monitor above the controller, using a scissored second view.
  // This avoids readback/Bitmap copies and never samples the player's camera.
  if(gameplayReady&&tools_.tool==sandbox::HandTool::DRONE_REMOTE&&!drone_.piloting()&&seatedCar_<0&&drone_.mode!=sandbox::FpvDrone::Absent&&drone_.mode!=sandbox::FpvDrone::InHands){
@@ -882,6 +965,7 @@ void Renderer::render(){
  }
  {auto blast=blasts_.light();if(skyProgram_&&blast[3]>.001f){glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glUseProgram(skyProgram_);
    glUniform1f(glGetUniformLocation(skyProgram_,"flash"),blast[3]);
+   glUniform1f(glGetUniformLocation(skyProgram_,"viewGamma"),displayGamma); // on the screen
    glUniform1i(glGetUniformLocation(skyProgram_,"flashOnly"),1);
    glEnable(GL_BLEND);glBlendFunc(GL_ONE,GL_ONE);glDrawArrays(GL_TRIANGLES,0,3);
    glDisable(GL_BLEND);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);glUniform1i(glGetUniformLocation(skyProgram_,"flashOnly"),0);}}
@@ -985,7 +1069,12 @@ void Renderer::renderMap(float dt){
  const bool fullView=view==realms::ViewRect{0,0,width_,height_};
  const float aspect=float(std::max(view.width,1))/float(std::max(view.height,1));
  const float focal=mapMode_.focalLength(engine);
- const float viewGamma=realms::gammaExponent(engine.cvarFloat("vid_gamma",1.f)); // brightness
+ const float displayGamma=realms::gammaExponent(engine.cvarFloat("vid_gamma",1.f)); // brightness
+ // r_quality: the view into the half-float target in linear light, then the
+ // post pass; the game's blend and the HUD after it
+ const realms::PostProcess post=realms::postProcessFromCvars(engine,hdrSupported());
+ const bool hdr=beginHdr(post);
+ const float viewGamma=hdr?realms::kLinearSceneGamma:displayGamma;
  const mapview::Quake2View::DrawAngles camera=mapMode_.drawAngles(mapYaw_,mapPitch_); // + Quake 2's view kick
  // glClear ignores the viewport; black under the HUD's last partial texel when shrunk
  glViewport(0,0,width_,height_);if(fullView)glClearColor(.56f,.61f,.63f,1);else glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
@@ -1024,8 +1113,12 @@ void Renderer::renderMap(float dt){
  glUniform1f(glGetUniformLocation(program_,"aspect"),aspect);
  glUniform1f(glGetUniformLocation(program_,"focal"),focal);
  glUniform1f(glGetUniformLocation(program_,"viewGamma"),viewGamma);
- mapMode_.draw(program_,city_,engine,mapYaw_,mapPitch_,aspect);
+ mapMode_.draw(program_,city_,engine,mapYaw_,mapPitch_,aspect,viewGamma);
  glBindVertexArray(vao_);
+ if(hdr){ // the screen cleared as the target was above
+  if(fullView)resolveHdr(post,displayGamma,view.x,height_-view.y-view.height,view.width,view.height,.56f,.61f,.63f);
+  else resolveHdr(post,displayGamma,view.x,height_-view.y-view.height,view.width,view.height,0,0,0);
+ }
  if(polyBlendProgram_&&stats.blend[3]>0.f&&engine.cvarBool("gl_polyblend",true)){
   glDisable(GL_DEPTH_TEST);glDepthMask(GL_FALSE);glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
   glUseProgram(polyBlendProgram_);

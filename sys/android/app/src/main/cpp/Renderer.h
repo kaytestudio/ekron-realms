@@ -18,6 +18,7 @@
 #include <string>
 #include "PlayerView.h"
 #include "BlastEffects.h"
+#include "realms/GraphicsQuality.h"
 struct android_app;
 class Renderer {
 public:
@@ -32,6 +33,19 @@ private:
     EGLSurface surface_=EGL_NO_SURFACE;
     EGLContext context_=EGL_NO_CONTEXT;
     GLuint program_=0,skyProgram_=0,polyBlendProgram_=0,hudProgram_=0,buffer_=0,vao_=0;
+    // r_quality's post pass (realms/GraphicsQuality.h): the 3D view into a
+    // half-float target in linear light, then tone-mapped onto the screen
+    GLuint postProgram_=0,hdrFbo_=0,hdrColor_=0,hdrDepth_=0;
+    int hdrWidth_=0,hdrHeight_=0;
+    bool hdrBroken_=false; // no half-float render target (ES 3.0 without EXT_color_buffer_half_float)
+    bool hdrSupported() const{return postProgram_!=0&&!hdrBroken_;}
+    // Binds the target (the size of the surface) when post.hdr and it works, else the screen.
+    bool beginHdr(const realms::PostProcess &post);
+    void releaseHdr();
+    // Clears the screen with r, g, b, then draws the target onto it within
+    // the view (GL's bottom-left origin); leaves the screen bound and the
+    // viewport on the view.
+    void resolveHdr(const realms::PostProcess &post,float gamma,int x,int y,int width,int height,float r,float g,float b);
     size_t dynamicCapacity_=0;
     // Streams vertices into buffer_ (grown by doubling, never shrunk) and draws them.
     void uploadDynamic(const std::vector<sandbox::MeshVertex>&vertices);

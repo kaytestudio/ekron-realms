@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <numeric>
 
@@ -390,6 +391,47 @@ void main() {
     }
     vec2 inner = (vUV - uBorder) / max(vec2(1.0) - 2.0 * uBorder, vec2(0.001));
     fragColor = vec4(texture(uFeed, inner).rgb, 1.0);
+}
+)GLSL";
+
+// The post-process pass (realms/GraphicsQuality.h): the half-float view in
+// linear light to the screen. One triangle over the viewport; the pixel is
+// read at gl_FragCoord, so the target and the screen share the viewport.
+const char *kPostVert = R"GLSL(#version 330 core
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)GLSL";
+
+const char *kPostFrag = R"GLSL(#version 330 core
+uniform sampler2D uScene;
+uniform vec4 uView;      // the viewport in pixels: x, y, width, height
+uniform float uExposure; // r_exposure times kFilmicExposureBias
+uniform float uGrade;    // r_grade, 0 .. 1
+uniform float uVignette; // r_vignette, 0 .. 1
+uniform float uGamma;    // realms/ViewGamma.h
+out vec4 fragColor;
+// realms::filmicCurve: John Hable's curve
+vec3 filmic(vec3 x) {
+    const float A = 0.15, B = 0.50, C = 0.10, D = 0.20, E = 0.02, F = 0.30;
+    return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
+}
+void main() {
+    vec3 hdr = max(texelFetch(uScene, ivec2(gl_FragCoord.xy), 0).rgb, vec3(0.0));
+    vec3 c = clamp(filmic(hdr * uExposure) / filmic(vec3(11.2)), 0.0, 1.0);
+    // realms::gradeColor
+    vec3 g = c * vec3(1.035, 1.0, 0.95);
+    float luma = dot(g, vec3(0.2126, 0.7152, 0.0722));
+    g = vec3(luma) + (g - vec3(luma)) * 1.12;
+    float t = smoothstep(0.0, 0.6, luma);
+    vec3 tinted = clamp(g * mix(vec3(0.94, 1.0, 1.07), vec3(1.05, 1.0, 0.93), t), 0.0, 1.0);
+    c = mix(c, tinted, uGrade);
+    // realms::vignetteFactor
+    vec2 uv = (gl_FragCoord.xy - uView.xy) / max(uView.zw, vec2(1.0));
+    float r = length(uv - vec2(0.5)) * 1.41421356;
+    c *= 1.0 - 0.35 * uVignette * smoothstep(0.4, 1.0, r);
+    fragColor = vec4(pow(c, vec3(uGamma / 2.2)), 1.0);
 }
 )GLSL";
 
@@ -785,6 +827,16 @@ bool DesktopRenderer::init(ekron::gl::Api &gl, const std::string &assetRoot, std
     if (!skyProg_ || !worldProg_ || !modelProg_ || !pipProg_ || !uiProg_ || !effectProg_) {
         return false;
     }
+    // r_quality's post pass; without it the view is drawn as before
+    postProg_ = compileProgram(gl, kPostVert, kPostFrag, errorOut);
+    if (!postProg_) {
+        std::fprintf(stderr, "[renderer] post-process shader: %s; drawing without it\n", errorOut.c_str());
+        errorOut.clear();
+    } else {
+        gl.UseProgram(postProg_);
+        gl.Uniform1i(gl.GetUniformLocation(postProg_, "uScene"), 0);
+        gl.UseProgram(0);
+    }
     gl.UseProgram(skyProg_);
     gl.Uniform1i(gl.GetUniformLocation(skyProg_, "uSkyTextures"), 4);
     gl.Uniform1i(gl.GetUniformLocation(skyProg_, "uSkyBox"), 0);
@@ -897,6 +949,9 @@ void DesktopRenderer::shutdown(ekron::gl::Api &gl) {
         if (kv.second) gl.DeleteTextures(1, &kv.second);
     }
     iconCache_.clear();
+    releaseHdr(gl);
+    if (postProg_) gl.DeleteProgram(postProg_);
+    postProg_ = 0;
     if (monitorDepthRbo_) gl.DeleteRenderbuffers(1, &monitorDepthRbo_);
     if (monitorColorTex_) gl.DeleteTextures(1, &monitorColorTex_);
     if (monitorFbo_) gl.DeleteFramebuffers(1, &monitorFbo_);
@@ -1369,7 +1424,7 @@ void DesktopRenderer::renderMapWorld(ekron::gl::Api &gl,
         gl1RenderMapWorld(gl, drawableW, drawableH, mapModel, eye, yaw, pitch, roll, view);
         return;
     }
-    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    const bool hdr = beginHdr(gl, drawableW, drawableH);
     // glClear below ignores the viewport: the whole drawable, the border
     // tiles go over it with the HUD
     const realms::ViewRect v = view && view->width > 0 && view->height > 0 ? *view
@@ -1484,6 +1539,13 @@ void DesktopRenderer::renderMapWorld(ekron::gl::Api &gl,
     gl.Uniform1i(gl.GetUniformLocation(modelProg_, "uDlightCount"), 0);
     gl.BindVertexArray(0);
     gl.ActiveTexture(GL_TEXTURE0);
+    if (hdr) {
+        gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl.Viewport(0, 0, drawableW, drawableH);
+        gl.ClearColor(0.56f, 0.61f, 0.63f, 1.0f);
+        gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        resolveHdr(gl, v.x, drawableH - v.y - v.height, v.width, v.height);
+    }
 }
 
 void DesktopRenderer::drawMapTriangles(ekron::gl::Api &gl, physics::Vec3 eye, float yaw, float pitch, float roll,
@@ -1574,6 +1636,76 @@ void DesktopRenderer::drawMapEffects(ekron::gl::Api &gl, physics::Vec3 eye, floa
     gl.DepthMask(GL_TRUE);
 }
 
+void DesktopRenderer::releaseHdr(ekron::gl::Api &gl) {
+    if (hdrDepthRbo_) gl.DeleteRenderbuffers(1, &hdrDepthRbo_);
+    if (hdrColorTex_) gl.DeleteTextures(1, &hdrColorTex_);
+    if (hdrFbo_) gl.DeleteFramebuffers(1, &hdrFbo_);
+    hdrDepthRbo_ = hdrColorTex_ = hdrFbo_ = 0;
+    hdrW_ = hdrH_ = 0;
+}
+
+bool DesktopRenderer::beginHdr(ekron::gl::Api &gl, int drawableW, int drawableH) {
+    gamma_ = displayGamma_;
+    if (!post_.hdr || !hdrSupported() || drawableW <= 0 || drawableH <= 0) {
+        gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        return false;
+    }
+    if (!hdrFbo_ || hdrW_ != drawableW || hdrH_ != drawableH) {
+        releaseHdr(gl);
+        gl.GenFramebuffers(1, &hdrFbo_);
+        gl.BindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+        gl.GenTextures(1, &hdrColorTex_);
+        gl.BindTexture(GL_TEXTURE_2D, hdrColorTex_);
+        gl.TexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA16F), drawableW, drawableH, 0, GL_RGBA,
+                      GL_HALF_FLOAT, nullptr);
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(GL_NEAREST));
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(GL_NEAREST));
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(GL_CLAMP_TO_EDGE));
+        gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(GL_CLAMP_TO_EDGE));
+        gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, hdrColorTex_, 0);
+        gl.GenRenderbuffers(1, &hdrDepthRbo_);
+        gl.BindRenderbuffer(GL_RENDERBUFFER, hdrDepthRbo_);
+        gl.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, drawableW, drawableH);
+        gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, hdrDepthRbo_);
+        gl.BindTexture(GL_TEXTURE_2D, 0);
+        if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            // OpenGL ES 3.0 renders to half floats only with EXT_color_buffer_half_float
+            std::fprintf(stderr, "[renderer] no half-float render target; r_quality acts as low\n");
+            gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+            releaseHdr(gl);
+            hdrBroken_ = true;
+            return false;
+        }
+        hdrW_ = drawableW;
+        hdrH_ = drawableH;
+    }
+    gl.BindFramebuffer(GL_FRAMEBUFFER, hdrFbo_);
+    gamma_ = realms::kLinearSceneGamma; // linear light out of the scene shaders
+    return true;
+}
+
+void DesktopRenderer::resolveHdr(ekron::gl::Api &gl, int viewX, int viewY, int viewW, int viewH) {
+    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    gamma_ = displayGamma_;
+    gl.Viewport(viewX, viewY, viewW, viewH);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.Disable(GL_BLEND);
+    gl.Disable(GL_CULL_FACE);
+    gl.UseProgram(postProg_);
+    gl.Uniform4f(gl.GetUniformLocation(postProg_, "uView"), float(viewX), float(viewY), float(viewW), float(viewH));
+    gl.Uniform1f(gl.GetUniformLocation(postProg_, "uExposure"), post_.exposure * realms::kFilmicExposureBias);
+    gl.Uniform1f(gl.GetUniformLocation(postProg_, "uGrade"), post_.grade);
+    gl.Uniform1f(gl.GetUniformLocation(postProg_, "uVignette"), post_.vignette);
+    gl.Uniform1f(gl.GetUniformLocation(postProg_, "uGamma"), displayGamma_);
+    gl.ActiveTexture(GL_TEXTURE0);
+    gl.BindTexture(GL_TEXTURE_2D, hdrColorTex_);
+    gl.BindVertexArray(emptyVao_);
+    gl.DrawArrays(GL_TRIANGLES, 0, 3);
+    gl.BindVertexArray(0);
+    gl.BindTexture(GL_TEXTURE_2D, 0);
+    gl.Enable(GL_DEPTH_TEST);
+}
+
 void DesktopRenderer::renderMonitorPass(ekron::gl::Api &gl,
                                         const std::vector<sandbox::MeshVertex> &worldVertices,
                                         const DesktopGltfModel &cityModel,
@@ -1589,6 +1721,7 @@ void DesktopRenderer::renderMonitorPass(ekron::gl::Api &gl,
     }
     if (!monitorReady_) return;
     focal_ = realms::kSandboxFocalLength;
+    gamma_ = displayGamma_; // the feed is an 8-bit texture, drawn as before
     gl.BindFramebuffer(GL_FRAMEBUFFER, monitorFbo_);
     drawWorldScene(gl, kMonitorW, kMonitorH, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, roll);
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1618,7 +1751,7 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
                            yaw, pitch, roll);
         return;
     }
-    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    const bool hdr = beginHdr(gl, drawableW, drawableH);
     drawWorldScene(gl, drawableW, drawableH, worldVertices, cityModel, carModel, carTransforms, eye, yaw, pitch, roll);
 
     const float aspect = float(std::max(drawableW, 1)) / float(std::max(drawableH, 1));
@@ -1657,6 +1790,7 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
     }
 
     // Depth-cleared 3D FPV remote controller viewmodel & live monitor PiP
+    // (the PiP after the post pass: the feed is already in display colours)
     if ((remoteViewmodel && remoteViewmodel->ready()) || (showMonitorOverlay && monitorReady_)) {
         gl.Clear(GL_DEPTH_BUFFER_BIT);
         if (remoteViewmodel && remoteViewmodel->ready()) {
@@ -1675,6 +1809,7 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
             };
             drawGltfModel(gl, *remoteViewmodel, vmMat, 0.0f, 0.0f, false);
         }
+        if (hdr) resolveHdr(gl, 0, 0, drawableW, drawableH);
 
         if (showMonitorOverlay && monitorReady_) {
             const float w = float(std::max(drawableW, 1));
@@ -1699,6 +1834,8 @@ void DesktopRenderer::renderMainWorld(ekron::gl::Api &gl,
             gl.DrawArrays(GL_TRIANGLES, 0, 6);
             gl.Enable(GL_DEPTH_TEST);
         }
+    } else if (hdr) {
+        resolveHdr(gl, 0, 0, drawableW, drawableH);
     }
 }
 

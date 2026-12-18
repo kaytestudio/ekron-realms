@@ -961,6 +961,12 @@ add_executable(realms_view_fov_test tests/realms/view_fov_test.cpp)
 target_link_libraries(realms_view_fov_test PRIVATE realms_engine)
 add_test(NAME realms_view_fov COMMAND realms_view_fov_test)
 
+# realms/GraphicsQuality.h: r_quality's presets and overrides, and the tone
+# curve, grade and vignette of the post-process shaders. Header-only.
+add_executable(realms_graphics_quality_test tests/realms/graphics_quality_test.cpp)
+target_link_libraries(realms_graphics_quality_test PRIVATE realms_engine)
+add_test(NAME realms_graphics_quality COMMAND realms_graphics_quality_test)
+
 # realms/Screenshot.h: Quake 2's screenshot command (yquake2's arguments and
 # q2_NNNN names) and its TGA / BMP / PNG / JPEG encoders, read back with stb_image.
 add_executable(realms_screenshot_test tests/realms/screenshot_test.cpp)

@@ -9,10 +9,10 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 cpp = root / 'sys/android/app/src/main/cpp'
 validator = os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator')
-# (source file, [(vertex, fragment), ...]): the sandbox program and sky in
+# (source file, [(vertex, fragment), ...]): the sandbox program, sky and post pass in
 # Renderer.cpp, the Quake 2 entity / effect programs in Quake2Gles.cpp.
 programs = [
-    ('Renderer.cpp', [('vertex', 'fragment'), ('skyVertex', 'skyFragment')]),
+    ('Renderer.cpp', [('vertex', 'fragment'), ('skyVertex', 'skyFragment'), ('skyVertex', 'postFragment')]),
     ('Quake2Gles.cpp', [('entityVertex', 'entityFragment'), ('effectVertex', 'effectFragment')]),
 ]
 with tempfile.TemporaryDirectory(prefix='ekron-shaders-') as tmp:

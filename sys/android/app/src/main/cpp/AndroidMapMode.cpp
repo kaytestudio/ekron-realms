@@ -387,7 +387,7 @@ void AndroidMapMode::drawTriangles(GLuint program, realms::Engine &engine, int p
 }
 
 void AndroidMapMode::draw(GLuint program, const city::GltfRenderer &sandboxCity, realms::Engine &engine,
-                          float renderYaw, float renderPitch, float aspect) {
+                          float renderYaw, float renderPitch, float aspect, float gamma) {
     const physics::Vec3 eye = drawEye();
     if (reuseCity_) {
         sandboxCity.draw(program, eye.x, eye.z);
@@ -417,7 +417,7 @@ void AndroidMapMode::draw(GLuint program, const city::GltfRenderer &sandboxCity,
     camera.roll = angles.roll;
     camera.aspect = aspect;
     camera.focal = focalLength(engine);
-    camera.gamma = realms::gammaExponent(engine.cvarFloat("vid_gamma", 1.0f));
+    camera.gamma = gamma;
     view_->entities(engine, renderYaw, renderPitch, engine.cvarBool("cl_gun", true), entityVertices_, entityBatches_);
     gles_.drawEntities(engine, entityVertices_, entityBatches_, lights_, camera);
     if (translucent) {

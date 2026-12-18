@@ -16,6 +16,7 @@ REQUIRED_FUNCTIONS = [
     ("fragment", "polyBlendFragment"),
     ("vertex", "pipVertex"),
     ("fragment", "pipFragment"),
+    ("fragment", "postFragment"),
 ]
 
 
