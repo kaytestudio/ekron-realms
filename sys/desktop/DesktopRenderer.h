@@ -5,6 +5,7 @@
 #include "GltfScene.h"
 #include "MeshGeometry.h"
 #include "realms/GraphicsQuality.h"
+#include "realms/SunShadows.h"
 #include "realms/ViewFov.h"
 #include "realms/ViewSize.h"
 #define STBI_NO_STDIO
@@ -262,6 +263,11 @@ public:
     // without EXT_color_buffer_half_float)
     bool hdrSupported() const { return !gl1_ && postProg_ != 0 && !hdrBroken_; }
 
+    // Sun shadows in the city (realms/SunShadows.h, r_shadows): cascades
+    // drawn from the sun before renderMainWorld's view. Not in maps (they
+    // have lightmaps), the drone feed or on OpenGL 1.x.
+    void setShadows(const realms::ShadowSettings &shadows) { shadows_ = shadows; }
+
     // 2D UI layer (coordinates in logical window pixels [0..winW] x [0..winH], top-left origin)
     void beginUi(int logicalW, int logicalH);
     void drawRect(float x, float y, float w, float h, Color color);
@@ -368,6 +374,29 @@ private:
     GLuint skyProg_ = 0;
     GLuint pipProg_ = 0;
     GLuint uiProg_ = 0;
+
+    // sun shadows: a depth texture array on unit 5, one layer per cascade
+    realms::ShadowSettings shadows_;
+    realms::ShadowFrame shadowFrame_; // count 0: the scene draws unshadowed
+    GLuint shadowWorldProg_ = 0;
+    GLuint shadowModelProg_ = 0;
+    GLuint shadowFbo_ = 0;
+    GLuint shadowTex_ = 0;
+    int shadowSize_ = 0, shadowLayers_ = 0;
+    bool shadowBroken_ = false;
+    // the world vertices already in worldVbo_ this frame (from the shadow pass)
+    const sandbox::MeshVertex *worldUploaded_ = nullptr;
+    size_t worldUploadedCount_ = 0;
+    void releaseShadows(ekron::gl::Api &gl);
+    bool ensureShadowTarget(ekron::gl::Api &gl, int size, int layers);
+    // fills shadowFrame_ and the map for this view, or leaves count at 0
+    void renderShadowMaps(ekron::gl::Api &gl, const std::vector<sandbox::MeshVertex> &worldVertices,
+                          const DesktopGltfModel &cityModel, const DesktopGltfModel &carModel,
+                          const std::vector<std::array<float, 16>> &carTransforms, physics::Vec3 eye, float yaw,
+                          float pitch, float aspect);
+    void drawGltfShadow(ekron::gl::Api &gl, const DesktopGltfModel &model, const std::array<float, 16> &transform);
+    // the shadow uniforms of the world / model program (after applyCommonSceneUniforms)
+    void applyShadowUniforms(ekron::gl::Api &gl, GLuint prog) const;
 
     GLuint emptyVao_ = 0;
     GLuint worldVao_ = 0;

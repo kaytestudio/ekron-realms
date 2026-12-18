@@ -19,6 +19,7 @@
 #include "PlayerView.h"
 #include "BlastEffects.h"
 #include "realms/GraphicsQuality.h"
+#include "realms/SunShadows.h"
 struct android_app;
 class Renderer {
 public:
@@ -46,6 +47,15 @@ private:
     // the view (GL's bottom-left origin); leaves the screen bound and the
     // viewport on the view.
     void resolveHdr(const realms::PostProcess &post,float gamma,int x,int y,int width,int height,float r,float g,float b);
+    // Sun shadows in the city (realms/SunShadows.h, r_shadows): the cascades
+    // drawn from the sun into a depth texture array on unit 6 before the view.
+    GLuint shadowProgram_=0,shadowFbo_=0,shadowTexture_=0;
+    int shadowSize_=0,shadowLayers_=0;
+    bool shadowBroken_=false;
+    bool ensureShadowTarget(int size,int layers);
+    void releaseShadows();
+    // The shadow uniforms of program_ for frame (count 0: none).
+    void applyShadowUniforms(const realms::ShadowFrame &frame,bool soft);
     size_t dynamicCapacity_=0;
     // Streams vertices into buffer_ (grown by doubling, never shrunk) and draws them.
     void uploadDynamic(const std::vector<sandbox::MeshVertex>&vertices);

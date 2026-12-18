@@ -182,6 +182,7 @@ struct SandboxShade
 {
     float3 base;
     float3 lit;
+    float3 sun; // the sun's share of lit (diffuse + highlight), for the shadows
     float3 normal;
     float  alpha;
     bool   discarded;
@@ -282,10 +283,12 @@ static SandboxShade shadeSandbox(SandboxVaryings in,
     float3 viewDir = length_squared(in.toEye) > 1e-12f ? -normalize(in.toEye) : float3(0.0f, 0.0f, 1.0f);
     float3 halfVector = normalize(lightDir + viewDir);
     float shine = pow(max(dot(n, halfVector), 0.0f), mix(90.0f, 8.0f, clamp(roughness, 0.0f, 1.0f)));
-    lit += scene.lightColor.xyz * (shine * strength * diffuse);
+    float3 highlight = scene.lightColor.xyz * (shine * strength * diffuse);
+    lit += highlight;
 
     out.base = base;
     out.lit = lit;
+    out.sun = base * scene.lightColor.xyz * diffuse + highlight;
     out.normal = n;
     out.alpha = alpha;
     return out;
@@ -307,12 +310,63 @@ static float4 sandboxFog(float3 lit, float alpha, float3 toEye, float gamma)
     return float4(pow(finalLinear, float3(gamma / 2.2f)), alpha);
 }
 
+// Sun shadows (realms/SunShadows.h): 1 in sunlight, 0 in shadow. The
+// cascade by view depth, the point moved along the normal (more on faces
+// that turn from the sun) against acne, 3x3 lookups when soft.
+static float sunShadow(float3 worldPos,
+                       float3 n,
+                       float facing,
+                       constant SandboxSceneUniforms &scene,
+                       constant SandboxShadowUniforms &shadows,
+                       depth2d_array<float> shadowMap)
+{
+    const int count = min(shadows.flags.x, SANDBOX_MAX_SHADOW_CASCADES);
+    if (count <= 0) {
+        return 1.0f;
+    }
+    const float depth = dot(worldPos - scene.eyeAspect.xyz, shadows.forward.xyz);
+    const float reach = shadows.splits[count - 1];
+    if (depth > reach) {
+        return 1.0f;
+    }
+    int c = 0;
+    for (int i = 0; i < count - 1; i++) {
+        if (depth > shadows.splits[i]) {
+            c = i + 1;
+        }
+    }
+    const float3 p = worldPos + n * (shadows.texels[c] * 1.5f * (2.0f - facing));
+    const float4 s = shadows.matrices[c] * float4(p, 1.0f);
+    const float2 uv = float2(s.x * 0.5f + 0.5f, 0.5f - 0.5f * s.y); // Metal's textures start at the top
+    if (uv.x <= 0.0f || uv.x >= 1.0f || uv.y <= 0.0f || uv.y >= 1.0f || s.z >= 1.0f) {
+        return 1.0f;
+    }
+    constexpr sampler compare(coord::normalized, address::clamp_to_edge, filter::linear,
+                              compare_func::less_equal);
+    const float ref = s.z - 0.0004f;
+    float lit = 0.0f;
+    if (shadows.flags.y != 0) {
+        const float2 texel = 1.0f / float2(float(shadowMap.get_width()), float(shadowMap.get_height()));
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                lit += shadowMap.sample_compare(compare, uv + float2(float(x), float(y)) * texel, uint(c), ref);
+            }
+        }
+        lit /= 9.0f;
+    } else {
+        lit = shadowMap.sample_compare(compare, uv, uint(c), ref);
+    }
+    return mix(lit, 1.0f, smoothstep(reach * 0.85f, reach, depth)); // fade out at the far end
+}
+
 fragment float4 sandboxFragment(SandboxVaryings in [[stage_in]],
                                 bool frontFacing [[front_facing]],
                                 constant SandboxSceneUniforms &scene [[buffer(1)]],
                                 constant SandboxDrawUniforms &draw [[buffer(2)]],
+                                constant SandboxShadowUniforms &shadows [[buffer(4)]],
                                 texture2d_array<float> albedoArray [[texture(0)]],
                                 texture2d<float> modelAlbedo [[texture(1)]],
+                                depth2d_array<float> shadowMap [[texture(5)]],
                                 sampler modelSampler [[sampler(0)]])
 {
     SandboxShade s = shadeSandbox(in, frontFacing, scene, draw, albedoArray, modelAlbedo, modelSampler, albedoArray,
@@ -320,7 +374,59 @@ fragment float4 sandboxFragment(SandboxVaryings in [[stage_in]],
     if (s.discarded) {
         discard_fragment();
     }
-    return sandboxFog(s.lit, s.alpha, in.toEye, viewGamma(scene));
+    float3 lit = s.lit;
+    const float facing = dot(s.normal, normalize(-scene.lightDirection.xyz));
+    if (shadows.flags.x > 0 && facing > 0.0f) {
+        const float shadow = sunShadow(in.toEye + scene.eyeAspect.xyz, s.normal, facing, scene, shadows, shadowMap);
+        lit -= s.sun * (1.0f - shadow);
+    }
+    return sandboxFog(lit, s.alpha, in.toEye, viewGamma(scene));
+}
+
+// The shadow pass: depth only, from the sun (realms::ShadowCascade). Alpha-
+// masked model materials cut their shape out; blended ones write no depth.
+struct ShadowVaryings
+{
+    float4 position [[position]];
+    float2 texUV;
+};
+
+vertex ShadowVaryings shadowSandboxVertex(uint vid [[vertex_id]],
+                                          device const PackedSandboxVertex *vertices [[buffer(0)]],
+                                          constant float4x4 &cascade [[buffer(1)]],
+                                          constant SandboxDrawUniforms &draw [[buffer(2)]])
+{
+    ShadowVaryings out;
+    PackedSandboxVertex v = vertices[vid];
+    out.position = cascade * (draw.objectTransform * float4(float3(v.position), 1.0f));
+    out.texUV = float2(v.uv);
+    return out;
+}
+
+vertex ShadowVaryings shadowModelVertex(uint vid [[vertex_id]],
+                                        device const PackedModelVertex *vertices [[buffer(0)]],
+                                        constant float4x4 &cascade [[buffer(1)]],
+                                        constant SandboxDrawUniforms &draw [[buffer(2)]])
+{
+    ShadowVaryings out;
+    PackedModelVertex v = vertices[vid];
+    out.position = cascade * (draw.objectTransform * float4(float3(v.position), 1.0f));
+    out.texUV = float2(v.uv);
+    return out;
+}
+
+fragment void shadowFragment(ShadowVaryings in [[stage_in]],
+                             constant SandboxDrawUniforms &draw [[buffer(2)]],
+                             texture2d<float> modelAlbedo [[texture(1)]],
+                             sampler modelSampler [[sampler(0)]])
+{
+    if (draw.drawFlags.x != 0 && draw.drawFlags.w == 1) {
+        const float a = draw.baseColorFactor.a *
+                        (draw.drawFlags.z != 0 ? modelAlbedo.sample(modelSampler, in.texUV).a : 1.0f);
+        if (a < draw.materialParams.y) {
+            discard_fragment();
+        }
+    }
 }
 
 // Realms map mode with the Quake 2 stack (twin of the Android shaders in

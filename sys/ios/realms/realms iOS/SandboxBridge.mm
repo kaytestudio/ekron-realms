@@ -36,6 +36,7 @@
 #include "realms/GameView.h"
 #include "realms/GraphicsQuality.h"
 #include "realms/SandboxBoot.h"
+#include "realms/SunShadows.h"
 #include "realms/ViewFov.h"
 #include "realms/ViewGamma.h"
 
@@ -1273,6 +1274,15 @@ struct ScenePipelines {
     ScenePipelines ldrScene_;
     ScenePipelines hdrScene_;
     id<MTLRenderPipelineState> postPipeline_;
+    // Sun shadows in the city (realms/SunShadows.h, r_shadows): the cascades
+    // drawn from the sun into shadowTexture_ before the main view; count 0
+    // in maps, the drone feed and the viewmodel
+    id<MTLRenderPipelineState> shadowSandboxPipeline_;
+    id<MTLRenderPipelineState> shadowModelPipeline_;
+    id<MTLTexture> shadowTexture_;
+    id<MTLTexture> fallbackShadowTexture_; // bound when there are none
+    realms::ShadowFrame shadowFrame_;
+    bool shadowSoft_;
     id<MTLTexture> hdrColorTexture_;
     bool hdrSupported_;
     float sceneGamma_; // the scene shaders' brightness exponent this pass
@@ -1691,6 +1701,22 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
     postPipeline_ = makePipeline(@"skyVertex", @"postFragment", NO, YES, view.colorPixelFormat);
     if (postPipeline_) hdrScene_ = makeScene(MTLPixelFormatRGBA16Float);
     hdrSupported_ = postPipeline_ && hdrScene_.complete();
+    // r_shadows: depth only, without them there are none
+    auto makeShadowPipeline = [&](NSString *vsName) -> id<MTLRenderPipelineState> {
+        id<MTLFunction> vs = [library newFunctionWithName:vsName];
+        id<MTLFunction> fs = [library newFunctionWithName:@"shadowFragment"];
+        if (!vs || !fs) return nil;
+        MTLRenderPipelineDescriptor *desc = [[MTLRenderPipelineDescriptor alloc] init];
+        desc.vertexFunction = vs;
+        desc.fragmentFunction = fs;
+        desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        NSError *error = nil;
+        id<MTLRenderPipelineState> state = [device_ newRenderPipelineStateWithDescriptor:desc error:&error];
+        if (!state) NSLog(@"[Ekron] Shadow pipeline creation failed (%@): %@", vsName, error);
+        return state;
+    };
+    shadowSandboxPipeline_ = makeShadowPipeline(@"shadowSandboxVertex");
+    shadowModelPipeline_ = makeShadowPipeline(@"shadowModelVertex");
 
     return skyPipeline_ && sandboxOpaquePipeline_ && sandboxBlendedPipeline_ &&
            modelOpaquePipeline_ && modelBlendedPipeline_ && pipPipeline_ &&
@@ -1821,6 +1847,16 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
                                  bytesPerRow:4
                                bytesPerImage:4];
     }
+
+    MTLTextureDescriptor *shadowDesc = [[MTLTextureDescriptor alloc] init];
+    shadowDesc.textureType = MTLTextureType2DArray;
+    shadowDesc.pixelFormat = MTLPixelFormatDepth32Float;
+    shadowDesc.width = 1;
+    shadowDesc.height = 1;
+    shadowDesc.arrayLength = 1;
+    shadowDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    shadowDesc.storageMode = MTLStorageModePrivate;
+    fallbackShadowTexture_ = [device_ newTextureWithDescriptor:shadowDesc];
 
     MTLTextureDescriptor *monColor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                         width:kMonitorWidth
@@ -2465,6 +2501,95 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
     [encoder setFragmentTexture:(texturesReady_ && materialArrayTexture_ ? materialArrayTexture_ : fallbackArrayTexture_) atIndex:0];
     [encoder setFragmentTexture:whiteTexture_ atIndex:1];
     [encoder setFragmentSamplerState:gltfSamplers_[0][0] atIndex:0];
+    [self bindShadows:encoder];
+}
+
+// sandboxFragment's shadow inputs (buffer 4, texture 5): shadowFrame_, or none.
+- (void)bindShadows:(id<MTLRenderCommandEncoder>)encoder {
+    SandboxShadowUniforms shadows{};
+    const int count = shadowTexture_ ? shadowFrame_.count : 0;
+    for (int i = 0; i < count; ++i) {
+        const realms::ShadowCascade &c = shadowFrame_.cascades[size_t(i)];
+        shadows.matrices[i] = makeColumnMatrix(realms::zeroToOneDepth(c.matrix).data());
+        shadows.splits[i] = c.farDistance;
+        shadows.texels[i] = c.texelWorld;
+    }
+    shadows.forward = simd_make_float4(shadowFrame_.forward[0], shadowFrame_.forward[1], shadowFrame_.forward[2], 0.0f);
+    shadows.flags = simd_make_int4(count, shadowSoft_ ? 1 : 0, 0, 0);
+    [encoder setFragmentBytes:&shadows length:sizeof(shadows) atIndex:4];
+    [encoder setFragmentTexture:(count > 0 ? shadowTexture_ : fallbackShadowTexture_) atIndex:5];
+}
+
+// r_shadows: fits the cascades to this view and draws the world, the city and
+// the cars into them from the sun; leaves shadowFrame_.count 0 when off.
+- (void)encodeShadowMaps:(id<MTLCommandBuffer>)commandBuffer
+             worldBuffer:(id<MTLBuffer>)worldBuf
+        worldVertexCount:(NSUInteger)worldCount
+               cameraEye:(physics::Vec3)eye
+                     yaw:(float)yaw
+                   pitch:(float)pitch
+                  aspect:(float)aspect {
+    shadowFrame_.count = 0;
+    const realms::ShadowSettings settings = realms::shadowsFromCvars([self realms], true);
+    shadowSoft_ = settings.soft;
+    if (!settings.enabled() || !shadowSandboxPipeline_ || !shadowModelPipeline_) return;
+    if (!shadowTexture_ || shadowTexture_.width != NSUInteger(settings.size) ||
+        shadowTexture_.arrayLength != NSUInteger(settings.cascades)) {
+        MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+        desc.textureType = MTLTextureType2DArray;
+        desc.pixelFormat = MTLPixelFormatDepth32Float;
+        desc.width = NSUInteger(settings.size);
+        desc.height = NSUInteger(settings.size);
+        desc.arrayLength = NSUInteger(settings.cascades);
+        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        desc.storageMode = MTLStorageModePrivate;
+        shadowTexture_ = [device_ newTextureWithDescriptor:desc];
+        if (!shadowTexture_) return;
+    }
+    const realms::ShadowFrame frame =
+        realms::fitShadowCascades({eye.x, eye.y, eye.z}, yaw, pitch, realms::kSandboxFocalLength, aspect, settings);
+    const matrix_float4x4 identity = matrix_identity_float4x4;
+    for (int i = 0; i < frame.count; ++i) {
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.depthAttachment.texture = shadowTexture_;
+        pass.depthAttachment.slice = NSUInteger(i);
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.depthAttachment.clearDepth = 1.0;
+        id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+        if (!encoder) return;
+        [encoder setCullMode:MTLCullModeNone];
+        // steep faces need more: a slope-scaled offset on top of the shader's bias
+        [encoder setDepthBias:0.0f slopeScale:3.0f clamp:0.01f];
+        const matrix_float4x4 cascade = makeColumnMatrix(realms::zeroToOneDepth(frame.cascades[size_t(i)].matrix).data());
+        [encoder setVertexBytes:&cascade length:sizeof(cascade) atIndex:1];
+        [encoder setFragmentTexture:whiteTexture_ atIndex:1];
+        [encoder setFragmentSamplerState:gltfSamplers_[0][0] atIndex:0];
+        if (worldBuf && worldCount > 0) {
+            SandboxDrawUniforms draw{};
+            draw.objectTransform = identity;
+            draw.drawFlags = simd_make_int4(0, 0, 0, 0);
+            [encoder setRenderPipelineState:shadowSandboxPipeline_];
+            [encoder setDepthStencilState:depthWriteState_];
+            [encoder setVertexBuffer:worldBuf offset:0 atIndex:0];
+            [encoder setVertexBytes:&draw length:sizeof(draw) atIndex:2];
+            [encoder setFragmentBytes:&draw length:sizeof(draw) atIndex:2];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:worldCount];
+        }
+        // blended materials get the read-only depth state: they cast nothing
+        cityModel_.draw(encoder, shadowModelPipeline_, shadowModelPipeline_, depthWriteState_, depthReadOnlyState_,
+                        gltfSamplers_, whiteTexture_, identity, eye.x, eye.z, false);
+        if (carModel_.ready()) {
+            for (size_t o = 0; o < world_.objects.size(); ++o) {
+                if (world_.objects[o].type != 8) continue;
+                const matrix_float4x4 carMat = [self carMatrixForObject:world_.objects[o] held:(int(o) == tools_.held)];
+                carModel_.draw(encoder, shadowModelPipeline_, shadowModelPipeline_, depthWriteState_,
+                               depthReadOnlyState_, gltfSamplers_, whiteTexture_, carMat, eye.x, eye.z, false);
+            }
+        }
+        [encoder endEncoding];
+    }
+    shadowFrame_ = frame;
 }
 
 - (void)encodeWorldView:(id<MTLRenderCommandEncoder>)encoder
@@ -2879,6 +3004,7 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
     const realms::PostProcess post = realms::postProcessFromCvars([self realms], hdrSupported_);
     [self useScenePipelines:ldrScene_];
     sceneGamma_ = displayGamma;
+    shadowFrame_.count = 0; // the feed draws without shadows: they fit the main view
 
     // 1. Offscreen drone camera feed pass for the controller's live monitor
     if (showRemoteMonitor) {
@@ -2908,6 +3034,13 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
 
     // 2. Main 3D world pass
     const float mainAspect = float(drawSize.width / drawSize.height);
+    [self encodeShadowMaps:commandBuffer
+               worldBuffer:worldBuf
+          worldVertexCount:static_cast<NSUInteger>(vertices.size())
+                 cameraEye:cameraEye
+                       yaw:cameraYaw
+                     pitch:cameraPitch
+                    aspect:mainAspect];
     const BOOL hdr = [self beginScene:post drawable:drawable gamma:displayGamma];
     MTLRenderPassDescriptor *scenePass = hdr ? [self hdrPassWithDepth:mainPassDesc.depthAttachment.texture] : mainPassDesc;
     scenePass.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -3011,6 +3144,7 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
 
         [encoder endEncoding];
     }
+    shadowFrame_.count = 0;
 
     // 3. Viewmodel & live FPV monitor overlay pass (depth cleared so controller never clips into walls);
     // with the post pass the viewmodel goes into the target and the monitor after the post pass
@@ -3046,6 +3180,7 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
 
                 [overlayEnc setVertexBytes:&vmScene length:sizeof(vmScene) atIndex:1];
                 [overlayEnc setFragmentBytes:&vmScene length:sizeof(vmScene) atIndex:1];
+                [self bindShadows:overlayEnc]; // none: camera space
                 [overlayEnc setFragmentTexture:(texturesReady_ && materialArrayTexture_ ? materialArrayTexture_ : fallbackArrayTexture_) atIndex:0];
 
                 const auto &lo = remoteModel_.scene().minimum;
@@ -3186,6 +3321,7 @@ static realms::Engine &RealmsSharedEngine(const std::string &bundleRoot, const s
 
 - (void)renderMapInView:(MTKView *)view dt:(float)dt {
     realms::Engine &engine = [self realms];
+    shadowFrame_.count = 0; // the map's lightmaps have the shadows
     mapMode_.advance(device_, commandQueue_, whiteTexture_);
     if (mapNoticeTime_ > 0.0f && (mapNoticeTime_ -= dt) <= 0.0f) {
         const int notice = debugNotice_.load();

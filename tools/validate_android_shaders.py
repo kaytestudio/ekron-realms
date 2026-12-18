@@ -12,7 +12,7 @@ validator = os.environ.get('GLSLANG_VALIDATOR', 'glslangValidator')
 # (source file, [(vertex, fragment), ...]): the sandbox program, sky and post pass in
 # Renderer.cpp, the Quake 2 entity / effect programs in Quake2Gles.cpp.
 programs = [
-    ('Renderer.cpp', [('vertex', 'fragment'), ('skyVertex', 'skyFragment'), ('skyVertex', 'postFragment')]),
+    ('Renderer.cpp', [('vertex', 'fragment'), ('skyVertex', 'skyFragment'), ('skyVertex', 'postFragment'), ('shadowVertex', 'shadowFragment')]),
     ('Quake2Gles.cpp', [('entityVertex', 'entityFragment'), ('effectVertex', 'effectFragment')]),
 ]
 with tempfile.TemporaryDirectory(prefix='ekron-shaders-') as tmp:
